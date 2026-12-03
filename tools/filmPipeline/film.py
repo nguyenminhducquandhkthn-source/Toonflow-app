@@ -17,7 +17,7 @@
   python film.py video  phim/TenPhim [--mode ch1|all]     tạo video từng clip bằng Gemini Omni Flash
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
-import argparse, csv, datetime, json, os, re, sys, urllib.request
+import argparse, csv, datetime, json, os, re, sys, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agents, capcut, core, flow, llm, publish, review, sound, video
 
@@ -285,11 +285,22 @@ def runTeam(a, B):
                 action="Đọc dàn ý trong kichBan/dan_y_*.md (sửa nếu cần), rồi bấm “Cho qua” và ▶ Chạy hết.")
     outlines = sorted(f for f in os.listdir(kb) if f.startswith("dan_y_"))
     scriptPaths = [os.path.join(kb, f[6:]) for f in outlines]
+    remade = set()  # chương vừa viết lại / bóc lại: phải làm lại micro-shot và chấm lại clip của chương đó
+
+    def stale(stem):
+        """Kịch bản chương đổi: cất bản bóc shot cũ vào aiOutput/_cu/ để Phòng Đạo diễn hình ảnh làm lại."""
+        old = os.path.join(base, "aiOutput", f"{stem}_breakdown.json")
+        if os.path.exists(old):
+            os.makedirs(os.path.join(base, "aiOutput", "_cu"), exist_ok=True)
+            os.replace(old, os.path.join(base, "aiOutput", "_cu", f"{stem}_breakdown_{time.strftime('%Y%m%d_%H%M%S')}.json"))
+        G.forget(f"shots:{stem}")
+        remade.add(stem)
+
     for n, f in enumerate(outlines, 1):
         path = os.path.join(kb, f[6:])
         B.set("writer", done=n - 1, total=len(outlines))
         G.step("writer", "script", f"script:{f[6:-3]}", f"Kịch bản {f[6:-3]}",
-               make=lambda fb, f=f: cmdAi(ns(stage="script", file=os.path.join(kb, f), feedback=fb)),
+               make=lambda fb, f=f: (cmdAi(ns(stage="script", file=os.path.join(kb, f), feedback=fb)), stale(f[6:-3])),
                exists=lambda path=path: os.path.exists(path),
                rules=lambda path=path: agents.qaScript(path, scriptPaths, loadF()),
                material=lambda path=path, f=f: f"### DÀN Ý CHƯƠNG\n{readText(os.path.join(kb, f), 15000)}\n\n### KỊCH BẢN\n{readText(path, 80000)}")
@@ -327,11 +338,16 @@ def runTeam(a, B):
             film = loadF()
             return agents.qaBreakdown(path, film, core.checkRules(film, core.loadLibrary())[0])
         G.step("dop", "shots", f"shots:{stem}", f"Micro-shot {stem}",
-               make=lambda fb, path=path: cmdAi(ns(stage="breakdown", file=path, feedback=fb)),
+               make=lambda fb, path=path, stem=stem: (cmdAi(ns(stage="breakdown", file=path, feedback=fb)), remade.add(stem)),
                exists=lambda stem=stem: os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo,
                rules=rules, material=lambda stem=stem: shotsText(loadF(), stem))
     B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+    if remade:
+        # clip cũ của chương vừa đổi phải được Phòng Duyệt xem lại theo prompt mới (không đạt thì quay lại)
+        for c in json.load(open(os.path.join(out, "clips.json"), encoding="utf-8")):
+            if c.get("chapter") in remade or any(c["scene"].startswith(s) for s in remade):
+                G.forget(f"clip:{c['id']}")
     B.set("dop", status="xong", done=len(files), total=len(files))
 
     # 5. Quay phim AI (Google Flow)

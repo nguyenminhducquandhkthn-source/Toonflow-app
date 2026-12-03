@@ -5,7 +5,7 @@ Mỗi lần chấm = kiểm tra theo quy tắc (agents.qa*) + AI đọc kết qu
 CHƯA ĐẠT → trả về phòng phụ trách kèm góp ý; sau agents.MAX_REDO lần vẫn chưa đạt thì DỪNG và hỏi người dùng
 (bấm "Cho qua" trong app, hoặc tự sửa rồi chạy lại).
 """
-import base64, json, os, time, urllib.request
+import base64, json, os, shutil, subprocess, tempfile, time, urllib.request
 import agents, llm
 
 # Tiêu chí từng bước (giống bảng "Phòng Duyệt kiểm gì ở từng bước" trên sơ đồ)
@@ -87,22 +87,29 @@ class Gate:
             os.remove(p)
 
     # ---- chấm ----
-    def judge(self, kind, item, title, rules=None, material=None, video=None):
+    def judge(self, kind, item, title, rules=None, material=None, video=None, dept=None):
         """Chấm một sản phẩm. rules: hàm trả danh sách lỗi quy tắc; material: hàm trả văn bản cho AI đọc;
-        video: (đường dẫn mp4, mô tả) để Gemini xem clip. Trả dict(pass, score, issues, good)."""
+        video: (đường dẫn mp4, mô tả) để Gemini xem clip. Trả dict(pass, score, issues, good).
+        AI chấm lỗi thì thử lại 3 lần; vẫn lỗi thì DỪNG hỏi bạn, không cho bước đi tiếp khi chưa được chấm."""
         self.B.set("review", status="đang làm", task=f"Chấm: {title}")
         issues = list(rules() if rules else [])
         res = dict(score=None, good=[])
-        if not issues and env("REVIEW_AI", "on") != "off":
-            try:
-                if video:
-                    res = self.aiVideo(kind, *video)
-                elif material:
-                    res = self.aiText(kind, title, material())
-            except SystemExit as e:
-                print(f"   (Phòng Duyệt không gọi được AI: {e}; chỉ chấm theo quy tắc)")
-            except Exception as e:
-                print(f"   (Phòng Duyệt không gọi được AI: {e}; chỉ chấm theo quy tắc)")
+        if not issues and env("REVIEW_AI", "on") != "off" and (video or material):
+            err = None
+            for i in range(3):
+                try:
+                    res = self.aiVideo(kind, *video) if video else self.aiText(kind, title, material())
+                    err = None
+                    break
+                except (SystemExit, Exception) as e:
+                    err = e
+                    print(f"   (Phòng Duyệt chưa gọi được AI, thử lại: {str(e)[:200]})", flush=True)
+                    time.sleep(10 * (i + 1))
+            if err is not None:
+                self.B.set("review", status="chờ", task="")
+                self.block(dept or "review", item, title, [f"Phòng Duyệt không gọi được AI để chấm: {str(err)[:300]}"], kind="setup",
+                           action="Kiểm tra khóa API, số dư và mạng trong 🧰 Công cụ, rồi bấm ▶ Chạy hết (bước này sẽ được chấm lại). "
+                                  "Nếu chấp nhận không chấm AI thì bấm “Cho qua”.")
             if res.get("pass") is False:
                 issues += res.get("issues") or [f"Điểm {res.get('score')}/10, dưới ngưỡng đạt. Nâng chất lượng theo tiêu chí."]
         ok = not issues
@@ -127,8 +134,10 @@ class Gate:
     def aiVideo(self, kind, path, desc):
         """Gemini xem clip (gửi thẳng file mp4 nhỏ hơn 18 MB). Không có khóa Gemini thì chỉ chấm theo quy tắc."""
         key = env("GEMINI_API_KEY")
-        if not key or os.path.getsize(path) > 18 * 1024 * 1024:
-            return dict(score=None, good=[])
+        if not key:
+            raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem clip.")
+        if os.path.getsize(path) > 18 * 1024 * 1024:
+            path = self.shrink(path)
         minScore = env("REVIEW_MIN_SCORE", "7")
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                 "contents": [{"role": "user", "parts": [
@@ -142,6 +151,16 @@ class Gate:
         data = llm.extractJson("".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"]))
         data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
         return data
+
+    def shrink(self, path):
+        """Clip lớn hơn 18 MB: thu nhỏ còn 480p bằng ffmpeg để gửi Gemini xem (không đụng file gốc)."""
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            raise RuntimeError(f"Clip {os.path.basename(path)} lớn hơn 18 MB và máy chưa có ffmpeg để thu nhỏ.")
+        tmp = os.path.join(tempfile.gettempdir(), "rocesfilm_review.mp4")
+        subprocess.run([ff, "-y", "-loglevel", "error", "-i", path, "-vf", "scale=-2:480", "-c:v", "libx264", "-crf", "30", "-an", tmp],
+                       check=True, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return tmp
 
     # ---- vòng làm → duyệt → sửa ----
     def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None):
@@ -159,7 +178,7 @@ class Gate:
                     redo()
                 self.B.say(dept, title + (f" (làm lại lần {attempt}, theo góp ý Phòng Duyệt)" if attempt else ""))
                 make(feedback)
-            res = self.judge(kind, item, title, rules, material, video() if video else None)
+            res = self.judge(kind, item, title, rules, material, video() if video else None, dept=dept)
             if res["pass"]:
                 return True
             self.B.data[dept]["redo"] += 1

@@ -352,7 +352,9 @@ def checkRules(film, lib):
         if not shots:
             warns.append(f"{sc['id']}: cảnh chưa có micro-shot")
             continue
-        if not film["assets"].get(sc.get("location"), {}).get("anchor"):
+        if sc.get("location") and sc["location"] not in tags:
+            errors.append(f"{sc['id']}: bối cảnh '{sc['location']}' chưa có trong ASSET_BIBLE (mỗi cảnh chỉ một tag bối cảnh)")
+        elif not film["assets"].get(sc.get("location"), {}).get("anchor"):
             warns.append(f"{sc['id']}: bối cảnh '{sc.get('location')}' chưa có anchor prompt")
         if len({s["size"] for s in shots}) < 3 and len(shots) >= 3:
             warns.append(f"{sc['id']}: chỉ có {len({s['size'] for s in shots})} cỡ cảnh (cần ≥ 3)")

@@ -101,6 +101,11 @@ def makeMusic(base, only=None):
     mdir = os.path.join(base, "output", "music")
     os.makedirs(mdir, exist_ok=True)
     model = env("MUSIC_MODEL", "music_v1")
+    # kiểm tra gói TRƯỚC khi tạo để không tốn credit cho nhạc không được dùng thương mại
+    if subscriptionTier() == "free" and env("MUSIC_ALLOW_FREE", "") != "1":
+        json.dump({"tier": "free", "model": model}, open(os.path.join(mdir, "license.json"), "w"))
+        print("   Gói ElevenLabs miễn phí: chưa tạo nhạc (không được dùng thương mại).")
+        return []
     made = []
     for c in cues(base):
         dst = os.path.join(mdir, f"{c['id']}.mp3")
