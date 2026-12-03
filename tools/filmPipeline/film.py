@@ -36,7 +36,8 @@ def folderOf(folder):
 
 
 def assetContext(film):
-    rows = [f"- {a['tag']} ({a['type']}): {a['anchor'] or a['name']}" for a in film["assets"].values()]
+    rows = [f"- {a['tag']} ({a['type']}): " + (a["anchor"] or f"{a['name']} · CHƯA CÓ ANCHOR" + (f" · {a['note']}" if a.get("note") else ""))
+            for a in film["assets"].values()]
     return "\n".join(rows) or "(chưa có asset nào)"
 
 
@@ -187,6 +188,24 @@ def cmdResearch(a):
     print(f"Bước tiếp: python film.py prompt outline {a.folder} {r['brief']}  (hoặc: ai outline ... --api claude)")
 
 
+def fillAnchors(a, base, kb):
+    """Asset tạo từ dàn ý chưa có anchor (mô tả cố định): viết bù một lần cho tất cả, dựa trên toàn bộ dàn ý."""
+    film = core.loadFilm(xlsxOf(a.folder))
+    used = {sc.get("location") for sc in film["scenes"]} | {s.get(k) for s in film["shots"] for k in ("char1", "char2")}
+    missing = [t for t, x in film["assets"].items() if not x.get("anchor")]
+    missing += sorted(t for t in used if t and t not in film["assets"] and t != "NARRATOR")
+    if not missing:
+        return
+    print(f"== Viết anchor cho {len(missing)} asset còn thiếu: {', '.join(missing[:12])}{'…' if len(missing) > 12 else ''}")
+    src = os.path.join(kb, "_tat_ca_dan_y.md")
+    parts = [open(os.path.join(kb, f), encoding="utf-8").read() for f in sorted(os.listdir(kb)) if f.startswith("dan_y_")]
+    extra = [t for t in missing if t not in film["assets"]]
+    if extra:
+        parts.append("## TAG ĐANG ĐƯỢC CẢNH/SHOT DÙNG NHƯNG CHƯA CÓ TRONG SHEET (phải tạo)\n" + "\n".join(f"- {t}" for t in extra))
+    open(src, "w", encoding="utf-8").write("\n\n".join(parts))
+    cmdAi(argparse.Namespace(stage="assets", folder=a.folder, file=src, api=a.api))
+
+
 def step(n, total, text):
     print(f"\n[BƯỚC {n}/{total}] {text}", flush=True)
 
@@ -226,6 +245,7 @@ def cmdAuto(a):
                 continue
             print(f"== {f}: {stage} ({a.api})")
             cmdAi(argparse.Namespace(stage=stage, folder=a.folder, file=os.path.join(kb, f), api=a.api))
+    fillAnchors(a, base, kb)
     step(6, T, "Kiểm tra quy tắc")
     cmdCheck(argparse.Namespace(folder=a.folder))
     step(7, T, "Xuất prompt Flow/Veo, CSV Canva, file thoại")
