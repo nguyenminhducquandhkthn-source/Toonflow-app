@@ -46,6 +46,9 @@ dialog::backdrop{background:#0007}
 .shot{border-top:1px solid var(--line);padding:8px 0}.shot h4{margin:0 0 4px;font-size:14px}
 .muted{color:var(--mute)}.bad{color:var(--bad)}.ok{color:var(--ok)}
 .hide{display:none}
+.pipe{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}.pipe span{display:flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px;color:var(--mute)}
+.pipe span.done{color:var(--ink);border-color:var(--ok)}.pipe span.now{color:var(--ink);border-color:var(--acc);box-shadow:0 0 8px var(--acc)}
+label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
 </style>
 </head>
 <body>
@@ -56,7 +59,7 @@ dialog::backdrop{background:#0007}
   <span style="flex:1"></span>
   <label class="muted">AI:</label>
   <select id="api"><option value="claude">Claude</option><option value="gemini">Gemini</option></select>
-  <button class="p" id="autoBtn" onclick="run({action:'auto'})">▶ Chạy hết tự động</button>
+  <button class="p" id="autoBtn" onclick="autoDlg()">▶ Chạy hết tự động</button>
   <button onclick="openSettings()">🧰 Công cụ</button>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
@@ -105,14 +108,15 @@ async function render() {
   app.innerHTML = `
   <div class="card"><h2>${esc(cur)}</h2>
     <div class="stats">${stat(s.chapters,'chương')}${stat(s.assets,'asset')}${stat(s.scenes,'cảnh')}${stat(s.shots,'micro-shot')}${stat(mins,'phút đã bóc')}</div>
+    <div class="pipe" id="pipe">${(st.pipeline || []).map((p, i) => `<span data-k="${p.key}" class="${p.done ? 'done' : ''}"><i class="dot ${p.done ? 'on' : ''}"></i>${i + 1}. ${p.label}</span>`).join('')}</div>
     ${s.error ? `<p class="bad">${esc(s.error)}</p>` : ''}
     <p class="row" style="margin-top:10px"><a href="${fileUrl('film.xlsx', 1)}"><button>⬇ film.xlsx</button></a><span class="muted">Mở bằng Google Sheets/Excel để chỉnh tay, lưu đè rồi bấm Xuất lại.</span></p>
   </div>
 
-  <div class="card"><h2><span class="n">1</span>Nghiên cứu kênh & chủ đề (vidIQ)</h2>
-    <p class="sub">vidIQ chỉ dùng được qua Claude có connector vidIQ. Copy hướng dẫn, dán vào Claude (claude.ai hoặc Claude Code), rồi dán JSON Claude trả về vào đây.</p>
-    <p class="sub">${cfg && cfg.values.YOUTUBE_HANDLE ? `Kênh: <b>${esc(cfg.values.YOUTUBE_HANDLE)}</b>` : '<span class="bad">Chưa có handle kênh.</span>'} · <a href="#" onclick="openSettings('youtube');return false">sửa thông tin kênh / vidIQ</a></p>
-    <div class="row"><button onclick="showPrompt('research')">📋 Copy hướng dẫn cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
+  <div class="card"><h2><span class="n">1</span>Nghiên cứu kênh & chủ đề</h2>
+    <p class="sub">AI tự tìm kiếm web (Gemini có Google Search, Claude có web search) để chọn chủ đề, từ khóa, tiêu đề. Muốn dùng số liệu vidIQ thì copy hướng dẫn sang Claude có connector vidIQ rồi dán kết quả.</p>
+    <p class="sub">${cfg && cfg.values.YOUTUBE_HANDLE ? `Kênh: <b>${esc(cfg.values.YOUTUBE_HANDLE)}</b>` : '<span class="bad">Chưa có handle kênh.</span>'} · <a href="#" onclick="openSettings('youtube');return false">sửa thông tin kênh / vidIQ</a>${st.idea ? ` · Ý tưởng: <i>${esc(st.idea)}</i>` : ''}</p>
+    <div class="row"><button class="p" onclick="researchDlg()">🔎 AI tự nghiên cứu (tìm web)</button><button onclick="showPrompt('research')">📋 Hướng dẫn vidIQ cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
     ${st.research ? `<details style="margin-top:8px"><summary>Bản tóm tắt nghiên cứu</summary><pre>${esc(st.research)}</pre></details>` : '<p class="muted">Chưa có nghiên cứu.</p>'}
   </div>
 
@@ -202,9 +206,32 @@ async function showScene(f, btn) {
     window._parts.push(p.text); return `<div class="row"><button onclick="copy(window._parts[${window._parts.length-1}], this)">📋 ${p.label}</button><span class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.text)}</span></div>`;}).join('')}</div>`).join('');
 }
 
+function ideaBox(ph) {
+  return `<p class="sub">Ý tưởng / chủ đề muốn làm (để trống thì AI tự chọn theo thông tin kênh):</p>
+    <textarea id="idea" style="min-height:70px;font:inherit" placeholder="${ph}">${esc(st.idea || '')}</textarea>`;
+}
+function researchDlg() {
+  openDlg('AI tự nghiên cứu chủ đề', ideaBox('VD: Samson – người hùng bị phản bội, kể kiểu sử thi tối, 90 phút') +
+    `<p class="muted">Dùng AI đang chọn ở góc trên (${$('#api').value}). Gemini tìm Google Search, Claude tìm web; tốn ít phí API.</p>`,
+    () => run({action: 'airesearch', idea: $('#idea').value}));
+}
+async function autoDlg() {
+  if (!cur) return alert('Tạo hoặc chọn phim trước.');
+  if (!st || st.name !== cur) await render();
+  const done = Object.fromEntries((st.pipeline || []).map(p => [p.key, p.done]));
+  openDlg('▶ Chạy hết tự động', (done.research ? `<p class="sub">Đã có nghiên cứu. Ghi ý tưởng mới vào đây chỉ khi muốn nghiên cứu lại.</p><textarea id="idea" style="min-height:60px;font:inherit"></textarea>` : ideaBox('VD: Samson – người hùng bị phản bội, 90 phút')) +
+    `<label class="ck"><input type="checkbox" id="pauseOutline" ${done.outline ? '' : 'checked'}> Dừng sau dàn ý để mình đọc, sửa rồi chạy tiếp</label>
+     <label class="ck"><input type="checkbox" id="voiceOn"> Đọc thoại bằng ElevenLabs ở cuối (cần khóa và voice_id)</label>
+     <p class="muted">Bước nào đã xong sẽ được bỏ qua, nên bấm lại để chạy tiếp. Tốn phí API của ${$('#api').value} theo độ dài phim.</p>`,
+    () => run({action: 'auto', idea: $('#idea').value, pauseOutline: $('#pauseOutline').checked, voice: $('#voiceOn').checked}));
+}
+const stepKeys = ['research', 'outline', 'script', 'assets', 'breakdown', 'build', 'build', 'voice'];
+function markStep(log) {
+  const m = [...log.matchAll(/\[BƯỚC (\d+)\/\d+\]/g)].pop();
+  document.querySelectorAll('#pipe span').forEach(e => e.classList.toggle('now', !!m && e.dataset.k === stepKeys[m[1] - 1]));
+}
 async function run(body) {
   body.api = $('#api').value;
-  if (body.action === 'auto' && !confirm('Chạy hết các bước còn thiếu bằng ' + body.api + '? Tốn phí API theo độ dài phim.')) return;
   try { await api(`film/${encodeURIComponent(cur)}/run`, body); if (dlg.open) dlg.close(); poll(); } catch (e) { alert(e.message); }
 }
 async function poll() {
@@ -214,6 +241,7 @@ async function poll() {
     $('#logTitle').textContent = (j.running ? '⏳ ' : j.ok ? '✔ ' : '✘ ') + j.title;
     const pre = $('#logText'); pre.textContent = j.log; pre.scrollTop = pre.scrollHeight;
     $('#autoBtn').disabled = j.running;
+    markStep(j.running ? j.log : '');
     if (!j.running) break;
     await new Promise(r => setTimeout(r, 1500));
   }

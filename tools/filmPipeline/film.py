@@ -8,13 +8,15 @@
   python film.py prompt assets     phim/TenPhim kichBan/CH01.md
   python film.py prompt breakdown  phim/TenPhim kichBan/CH01.md
   python film.py ai <stage> phim/TenPhim <file> --api claude|gemini   gọi API thẳng, tự nhập vào Sheet
-  python film.py auto phim/TenPhim --api claude            chạy hết mọi chương trong kichBan/ rồi build
+  python film.py airesearch phim/TenPhim --api gemini --idea "..."   AI tự tìm kiếm web để chọn chủ đề (thay vidIQ)
+  python film.py auto phim/TenPhim --api claude [--idea ...] [--pause outline] [--voice]
+                                                          chạy cả quy trình: nghiên cứu → dàn ý → kịch bản → asset → micro-shot → xuất → giọng
   python film.py import phim/TenPhim aiOutput/CH01_breakdown.json     nhập JSON AI trả về vào film.xlsx
   python film.py check  phim/TenPhim                      kiểm tra quy tắc chống lặp, tag, thời lượng
   python film.py build  phim/TenPhim                      xuất prompt Flow/Veo, CSV Canva, file thoại, báo cáo
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
-import argparse, csv, json, os, sys, urllib.request
+import argparse, csv, datetime, json, os, re, sys, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core, llm
 
@@ -71,7 +73,7 @@ def buildStage(stage, folder, srcFile):
     if stage == "breakdown":
         chapters = "\n".join(f"- {c['id']}: {c['title']} ({c['part']})" for c in film["chapters"]) or "(chưa có)"
         parts += [f"## CHƯƠNG\n{chapters}", f"## THƯ VIỆN MÃ (chỉ dùng các mã này)\n{libraryContext(core.loadLibrary())}"]
-    label = {"outline": "BẢN TÓM TẮT NGHIÊN CỨU vidIQ", "script": "DÀN Ý / Ý TƯỞNG", "assets": "KỊCH BẢN",
+    label = {"outline": "BẢN TÓM TẮT NGHIÊN CỨU", "script": "DÀN Ý / Ý TƯỞNG", "assets": "KỊCH BẢN",
              "breakdown": "KỊCH BẢN CHƯƠNG CẦN BÓC"}[stage]
     parts.append(f"## {label}\n{src}")
     return system, "\n\n".join(parts)
@@ -87,20 +89,82 @@ def cmdPrompt(a):
              f"Lưu JSON trả về thành aiOutput/{name}_{a.stage}.json rồi chạy: film.py import {a.folder} aiOutput/{name}_{a.stage}.json"))
 
 
+SCENES_PER_CALL = int(os.environ.get("BREAKDOWN_SCENES_PER_CALL") or 6)
+
+
+def splitScenes(text):
+    """Tách kịch bản thành phần đầu + các khối '### Cxx' (mỗi khối một cảnh)."""
+    parts = re.split(r"(?m)^(?=### )", text)
+    return parts[0], [p for p in parts[1:] if p.strip()]
+
+
+def breakdownChunked(api, system, user, src):
+    """Chương dài: bóc từng nhóm cảnh để AI không bị cắt ngang, rồi gộp kết quả."""
+    head, blocks = splitScenes(src)
+    if len(blocks) <= SCENES_PER_CALL:
+        return llm.extractJson(llm.call(api, system, user))
+    prefix = user[:user.rfind(src)]
+    merged, prev = {"scenes": [], "shots": [], "missingAssets": []}, ""
+    groups = [blocks[i:i + SCENES_PER_CALL] for i in range(0, len(blocks), SCENES_PER_CALL)]
+    for n, g in enumerate(groups, 1):
+        print(f"   bóc nhóm cảnh {n}/{len(groups)} ({len(g)} cảnh)")
+        note = f"\n\n## SHOT CUỐI CỦA NHÓM TRƯỚC (đừng lặp cỡ cảnh + góc máy)\n{prev}" if prev else ""
+        data = llm.extractJson(llm.call(api, system, prefix + head + "".join(g) + note))
+        merged["scenes"] += data.get("scenes", [])
+        merged["shots"] += data.get("shots", [])
+        merged["missingAssets"] += [m for m in data.get("missingAssets", []) if m not in merged["missingAssets"]]
+        prev = "\n".join(f"- {s.get('id')}: {s.get('size')} {s.get('angle')} {s.get('move')}" for s in data.get("shots", [])[-3:])
+    return merged
+
+
 def cmdAi(a):
     system, user = buildStage(a.stage, a.folder, a.file)
-    text = (llm.callClaude if a.api == "claude" else llm.callGemini)(system, user)
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = folderOf(a.folder)
     if a.stage == "script":
+        text = llm.call(a.api, system, user)
         out = os.path.join(base, "kichBan", f"{name[6:] if name.startswith('dan_y_') else name + '_kichban'}.md")
         open(out, "w", encoding="utf-8").write(text)
-        return print(f"Đã lưu kịch bản: {out}. Đọc, sửa, rồi chạy bước assets.")
+        return print(f"Đã lưu kịch bản: {out}")
+    if a.stage == "breakdown":
+        data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read())
+    else:
+        data = llm.extractJson(llm.call(a.api, system, user))
     out = os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
-    data = llm.extractJson(text)
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print(f"Đã lưu {out}")
     doImport(a.folder, data)
+
+
+def ideaOf(base, idea=None):
+    path = os.path.join(base, "research", "idea.md")
+    if idea:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w", encoding="utf-8").write(idea.strip() + "\n")
+    return open(path, encoding="utf-8").read().strip() if os.path.exists(path) else ""
+
+
+def cmdAiResearch(a):
+    """AI tự tìm kiếm web (Gemini Google Search / Claude web search) để chọn chủ đề, thay cho bước vidIQ."""
+    base = folderOf(a.folder)
+    idea = ideaOf(base, getattr(a, "idea", None))
+    ctx = channelContext(research=True)
+    if not idea and not ctx:
+        sys.exit("Chưa có ý tưởng phim và chưa có thông tin kênh. Nhập ý tưởng, hoặc điền mục YouTube trong 🧰 Công cụ.")
+    system = open(os.path.join(stageDir, "researchWeb.md"), encoding="utf-8").read()
+    today = datetime.date.today().isoformat()
+    user = "\n\n".join(x for x in [f"Hôm nay là {today}.", ctx, f"## Ý TƯỞNG CỦA NGƯỜI DÙNG\n{idea}" if idea else ""] if x)
+    print(f"AI ({a.api}) đang tìm kiếm web để chọn chủ đề…")
+    data = llm.extractJson(llm.call(a.api, system, user, search=True))
+    data.setdefault("date", today)
+    data["source"] = "web-search"
+    if idea:
+        data["idea"] = idea
+    out = os.path.join(base, "research", f"web_{today}.json")
+    json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    r = core.importResearch(xlsxOf(a.folder), data)
+    print(f"Đã nạp {r['keywords']} từ khóa, {r['titles']} tiêu đề. Chủ đề chọn: {r['topic']}")
+    return r
 
 
 def cmdResearch(a):
@@ -110,14 +174,30 @@ def cmdResearch(a):
     print(f"Bước tiếp: python film.py prompt outline {a.folder} {r['brief']}  (hoặc: ai outline ... --api claude)")
 
 
+def step(n, total, text):
+    print(f"\n[BƯỚC {n}/{total}] {text}", flush=True)
+
+
 def cmdAuto(a):
-    """Chạy hết: mọi kịch bản trong kichBan/ → Asset Bible → bóc micro-shot → build."""
+    """Chạy cả quy trình; bước nào đã có kết quả thì bỏ qua, nên có thể chạy lại để làm tiếp."""
     base = folderOf(a.folder)
     kb = os.path.join(base, "kichBan")
     brief = os.path.join(base, "research", "brief.md")
-    if os.path.exists(brief) and not any(f.startswith("dan_y_") for f in os.listdir(kb)):
-        print(f"== Lập dàn ý cả phim từ nghiên cứu vidIQ ({a.api})")
+    T = 8
+    step(1, T, "Nghiên cứu chủ đề")
+    if getattr(a, "idea", None) or not os.path.exists(brief):
+        cmdAiResearch(a)
+    else:
+        print("Đã có research/brief.md, bỏ qua.")
+    step(2, T, "Lập dàn ý cả phim, chia chương")
+    if not any(f.startswith("dan_y_") for f in os.listdir(kb)):
         cmdAi(argparse.Namespace(stage="outline", folder=a.folder, file=brief, api=a.api))
+        if getattr(a, "pause", "") == "outline":
+            print("\n⏸ DỪNG ĐỂ DUYỆT: đọc dàn ý trong kichBan/dan_y_*.md (sửa nếu cần), rồi bấm ▶ Chạy hết lần nữa để viết kịch bản.")
+            return
+    else:
+        print("Đã có dàn ý, bỏ qua.")
+    step(3, T, "Viết kịch bản từng chương")
     for f in sorted(os.listdir(kb)):
         if f.startswith("dan_y_") and not os.path.exists(os.path.join(kb, f[6:])):
             print(f"== {f}: viết kịch bản ({a.api})")
@@ -125,15 +205,26 @@ def cmdAuto(a):
     files = sorted(f for f in os.listdir(kb) if f.endswith(".md") and not f.startswith(("_", "dan_y_")))
     if not files:
         sys.exit("Chưa có kịch bản trong kichBan/ (file bắt đầu bằng _ bị bỏ qua).")
-    for f in files:
-        path = os.path.join(base, "kichBan", f)
-        for stage in ("assets", "breakdown"):
+    for n, stage, label in ((4, "assets", "Asset Bible (nhân vật, bối cảnh, đạo cụ)"), (5, "breakdown", "Bóc micro-shot")):
+        step(n, T, label)
+        for f in files:
             if os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(f)[0]}_{stage}.json")) and not a.redo:
-                print(f"Đã có {stage} cho {f}, bỏ qua (thêm --redo để làm lại)")
+                print(f"Đã có {stage} cho {f}, bỏ qua.")
                 continue
             print(f"== {f}: {stage} ({a.api})")
-            cmdAi(argparse.Namespace(stage=stage, folder=a.folder, file=path, api=a.api))
+            cmdAi(argparse.Namespace(stage=stage, folder=a.folder, file=os.path.join(kb, f), api=a.api))
+    step(6, T, "Kiểm tra quy tắc")
+    cmdCheck(argparse.Namespace(folder=a.folder))
+    step(7, T, "Xuất prompt Flow/Veo, CSV Canva, file thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+    step(8, T, "Giọng đọc ElevenLabs")
+    if not getattr(a, "voice", False):
+        print("Bỏ qua (không chọn đọc giọng).")
+    elif not os.environ.get("ELEVENLABS_API_KEY"):
+        print("Bỏ qua: chưa có khóa ElevenLabs trong 🧰 Công cụ.")
+    else:
+        cmdVoice(a)
+    print("\n✅ XONG. Prompt ở output/flow/, CSV Canva ở output/canva_bulk_create.csv.")
 
 
 def doImport(folder, data):
@@ -198,7 +289,10 @@ def main():
         if name == "ai":
             x.add_argument("--api", choices=["claude", "gemini"], default="claude")
     x = sp.add_parser("auto"); x.add_argument("folder"); x.add_argument("--api", choices=["claude", "gemini"], default="claude")
-    x.add_argument("--redo", action="store_true"); x.set_defaults(fn=cmdAuto)
+    x.add_argument("--redo", action="store_true"); x.add_argument("--idea"); x.add_argument("--pause", choices=["outline", ""], default="")
+    x.add_argument("--voice", action="store_true"); x.set_defaults(fn=cmdAuto)
+    x = sp.add_parser("airesearch"); x.add_argument("folder"); x.add_argument("--api", choices=["claude", "gemini"], default="gemini")
+    x.add_argument("--idea"); x.set_defaults(fn=cmdAiResearch)
     x = sp.add_parser("research"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdResearch)
     x = sp.add_parser("import"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdImport)
     x = sp.add_parser("check"); x.add_argument("folder"); x.set_defaults(fn=cmdCheck)

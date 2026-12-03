@@ -16,7 +16,9 @@ App mở thành cửa sổ riêng bằng Edge/Chrome (chế độ app, không th
   - Flow/Veo: model, tỉ lệ khung, độ dài tối đa mỗi clip (dùng để kiểm tra shot quá dài, ghi ở đầu file prompt từng cảnh).
   - Canva: link mẫu Bulk Create (hiện nút mở nhanh ở bước xuất), brand kit. Công cụ khác: ô ghi chú tự do.
 - Mỗi bước có 3 nút: **Chạy bằng AI** (gọi API), **Copy prompt** (dán sang claude.ai / Gemini nếu không dùng API) và **Dán kết quả**.
-- **▶ Chạy hết tự động**: dàn ý → kịch bản từng chương → Asset Bible → micro-shot → xuất, bỏ qua bước đã làm.
+- **▶ Chạy hết tự động**: nhập ý tưởng (hoặc để AI tự chọn theo kênh) → AI tìm kiếm web chọn chủ đề → dàn ý → *(dừng để duyệt dàn ý, tùy chọn)* → kịch bản từng chương → Asset Bible → micro-shot → kiểm tra → xuất → giọng ElevenLabs (tùy chọn). Bước đã xong được bỏ qua, nên bấm lại là chạy tiếp. Thanh tiến độ 7 bước hiện bước đang chạy.
+- **🔎 AI tự nghiên cứu**: Gemini (Google Search) hoặc Claude (web search) tìm video đang nổi, từ khóa, chấm điểm chủ đề và đề xuất tiêu đề; không bịa số (thiếu nguồn thì để trống). vidIQ vẫn dùng được bằng cách copy hướng dẫn sang Claude.
+- Chương dài được bóc micro-shot theo từng nhóm 6 cảnh (đổi bằng `BREAKDOWN_SCENES_PER_CALL`) rồi gộp, để AI không bị cắt ngang. Lỗi mạng / quá tải tự thử lại một lần.
 - Bước xuất có nút copy prompt ẢNH / VIDEO cho từng shot để dán vào Flow, và nút tải CSV Canva, file thoại.
 - Phim lưu trong `phim/<TenPhim>/` (đổi bằng `python app.py --films D:/Phim`).
 - vidIQ chỉ dùng được qua Claude có connector vidIQ: app đưa hướng dẫn để copy sang Claude và nhận lại JSON kết quả.
@@ -43,7 +45,8 @@ Có khóa API thì bỏ qua bước dán tay:
 ```bash
 export ANTHROPIC_API_KEY=...     # hoặc GEMINI_API_KEY (tùy chọn CLAUDE_MODEL / GEMINI_MODEL)
 python film.py ai breakdown phim/TenPhim phim/TenPhim/kichBan/CH01.md --api claude
-python film.py auto phim/TenPhim --api claude    # research/brief.md → dàn ý → kịch bản từng chương → assets → breakdown → build
+python film.py airesearch phim/TenPhim --api gemini --idea "Samson, sử thi tối"   # AI tìm web chọn chủ đề
+python film.py auto phim/TenPhim --api claude --idea "..." --pause outline --voice  # cả quy trình, dừng sau dàn ý
 ```
 
 ## Đầu ra (`output/`)

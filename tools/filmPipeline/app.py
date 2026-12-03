@@ -166,14 +166,25 @@ def filmStatus(name):
         summary = {"error": str(e)}
     report = os.path.join(out, "report.md")
     brief = os.path.join(base, "research", "brief.md")
+    idea = os.path.join(base, "research", "idea.md")
+    ch = list(chapters.values())
+    has = lambda k: bool(ch) and all(c.get(k) for c in ch)
+    outputs = [f for f in listDir(out) if os.path.isfile(os.path.join(out, f))]
+    audio = listDir(os.path.join(out, "audio"), ".mp3")
+    pipeline = [("research", "Nghiên cứu", os.path.exists(brief)), ("outline", "Dàn ý", any(c.get("outline") for c in ch)),
+                ("script", "Kịch bản", has("script")), ("assets", "Asset Bible", has("assets")),
+                ("breakdown", "Micro-shot", has("breakdown")), ("build", "Xuất prompt", "prompts.csv" in outputs),
+                ("voice", "Giọng đọc", bool(audio))]
     return dict(
         name=name, summary=summary,
+        idea=open(idea, encoding="utf-8").read().strip() if os.path.exists(idea) else "",
+        pipeline=[dict(key=k, label=l, done=d) for k, l, d in pipeline],
         research=open(brief, encoding="utf-8").read() if os.path.exists(brief) else "",
         chapters=sorted(chapters.values(), key=lambda c: c["id"]),
         report=open(report, encoding="utf-8").read() if os.path.exists(report) else "",
         flow=listDir(os.path.join(out, "flow"), ".txt"),
-        outputs=[f for f in listDir(out) if os.path.isfile(os.path.join(out, f))],
-        audio=listDir(os.path.join(out, "audio"), ".mp3"),
+        outputs=outputs,
+        audio=audio,
     )
 
 
@@ -221,7 +232,12 @@ def startAction(name, body):
             file = os.path.join(base, "research", "brief.md")
         runJob(f"{stage} · {body.get('file', '')} · {api}", lambda: film.cmdAi(ns(stage=stage, folder=base, file=file, api=api)))
     elif act == "auto":
-        runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(folder=base, api=api, redo=bool(body.get("redo")))))
+        runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(folder=base, api=api, redo=bool(body.get("redo")),
+                                                             idea=(body.get("idea") or "").strip() or None,
+                                                             pause="outline" if body.get("pauseOutline") else "",
+                                                             voice=bool(body.get("voice")))))
+    elif act == "airesearch":
+        runJob(f"AI nghiên cứu web · {api}", lambda: film.cmdAiResearch(ns(folder=base, api=api, idea=(body.get("idea") or "").strip() or None)))
     elif act == "check":
         runJob("Kiểm tra quy tắc", lambda: film.cmdCheck(ns(folder=base)))
     elif act == "build":

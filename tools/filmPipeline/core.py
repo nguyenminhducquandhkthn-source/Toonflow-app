@@ -203,15 +203,19 @@ def importResearch(xlsxPath, data):
 
     folder = os.path.join(os.path.dirname(xlsxPath), "research")
     os.makedirs(folder, exist_ok=True)
-    byId = {o["videoId"]: o for o in data.get("outliers", [])}
-    lines = [f"# Bản tóm tắt nghiên cứu vidIQ ({data.get('date', '')})", "",
+    byId = {k: o for o in data.get("outliers", []) for k in (o.get("videoId"), o.get("url")) if k}
+    src = "tìm kiếm web" if data.get("source") == "web-search" else "vidIQ"
+    lines = [f"# Bản tóm tắt nghiên cứu {src} ({data.get('date', '')})", ""]
+    if data.get("idea"):
+        lines += ["## Ý TƯỞNG GỐC CỦA NGƯỜI DÙNG", data["idea"], ""]
+    lines += [
              f"Ngôn ngữ kênh: {data.get('language', '')}. Ghi chú kênh: {data.get('channel', {}).get('notes', '')}", "",
              "## CHỦ ĐỀ ĐÃ CHỌN", f"- {chosen.get('topic', '')} (điểm {chosen.get('score', '')}, mục tiêu {chosen.get('targetMinutes', 90)} phút)",
              f"- Góc kể: {chosen.get('angle', '')}", f"- Vì sao: {chosen.get('why', '')}",
              f"- Từ khóa: {', '.join(chosen.get('keywords', []))}", "", "## TIÊU ĐỀ ĐỀ XUẤT (dòng đầu là tiêu đề chọn)"]
     lines += [f"- {t['title']} (điểm {t.get('score', '')})" for t in titles]
     lines += ["", "## VIDEO ĐỐI THỦ ĐANG NỔI (tránh kể giống hệt)"]
-    lines += [f"- {o['title']} · {o.get('channel', '')} · {o.get('views', 0):,} view · {o.get('breakout', '')}x · {o.get('duration', '')}"
+    lines += [f"- {o['title']} · {o.get('channel', '')} · {o.get('views') or 0:,} view · {o.get('breakout') or '?'}x · {o.get('duration', '')}"
               for o in [byId[v] for v in chosen.get("evidence", []) if v in byId] or data.get("outliers", [])[:5]]
     lines += ["", "## CHỦ ĐỀ DỰ PHÒNG"] + [f"- {t['id']}: {t['topic']} (điểm {t.get('score', '')})" for t in topics.values() if t is not chosen]
     brief = os.path.join(folder, "brief.md")
