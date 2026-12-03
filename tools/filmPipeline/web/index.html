@@ -9,6 +9,7 @@
 <link rel="manifest" href="/manifest.json">
 <meta name="theme-color" content="#0b0a1a">
 <meta name="color-scheme" content="dark">
+<script type="importmap">{"imports": {"three": "/vendor/three.module.min.js"}}</script>
 <style>
 :root{--bg:#0b0a1a;--card:#14122b;--ink:#ece9ff;--mute:#9a93c8;--line:#2a2552;--acc:#7c3aed;--acc2:#c4b5fd;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--link:#c4b5fd}
 body{background:radial-gradient(1200px 600px at 80% -10%,#1d1748 0,transparent 60%),var(--bg)}
@@ -59,6 +60,14 @@ label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
 .agent .task{font-size:13px;margin:4px 0;min-height:18px}.agent .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden}
 .agent .bar i{display:block;height:100%;background:var(--acc)}.agent .meta{font-size:12px;color:var(--mute);margin-top:4px}
 .agent details{font-size:12px;margin-top:4px}.agent details pre{max-height:160px;font-size:11px}
+#officeWrap{position:relative;max-width:1400px;margin:14px auto 0;padding:0 16px}
+#office3d{height:min(64vh,640px);border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#0b0a1a}
+#office3d canvas{display:block;cursor:grab}
+.officeBar{position:absolute;left:30px;top:12px;display:flex;gap:8px;align-items:center;pointer-events:none}
+.officeBar b{font-size:15px;background:rgba(15,13,35,.8);padding:6px 12px;border-radius:10px;border:1px solid var(--line)}
+.officeHint{position:absolute;left:30px;bottom:12px;font-size:12px;color:var(--mute);background:rgba(15,13,35,.7);padding:4px 10px;border-radius:8px;pointer-events:none}
+#roomPanel{position:absolute;top:12px;right:30px;width:340px;max-height:calc(100% - 24px);overflow:auto;background:rgba(15,13,35,.94);border:1px solid var(--acc);border-radius:12px;padding:12px 14px}
+#roomPanel pre{max-height:300px;font-size:11px}
 </style>
 </head>
 <body>
@@ -72,6 +81,12 @@ label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
   <button class="p" id="autoBtn" onclick="run({action:'auto'})" title="Một lần bấm: 8 phòng ban chạy lần lượt, mỗi bước qua Phòng Duyệt: Nghiên cứu → Biên kịch → Mỹ thuật → Đạo diễn hình ảnh → Quay phim (Flow) → Âm thanh → Dựng (CapCut) → Phát hành">▶ Chạy hết tự động</button>
   <button onclick="openSettings()">🧰 Công cụ</button>
 </header>
+<section id="officeWrap" class="hide">
+  <div id="office3d"></div>
+  <div class="officeBar"><b>🏢 Văn phòng RocesFilm</b></div>
+  <div class="officeHint">Kéo để xoay · cuộn để phóng to · bấm vào một phòng để xem nhân viên đang làm gì</div>
+  <div id="roomPanel" class="hide"></div>
+</section>
 <main id="app"><p class="muted">Đang tải…</p></main>
 
 <div id="log"><div class="h"><span id="logTitle">Việc đang chạy</span><span><button onclick="logBox.style.display='none'">Ẩn</button></span></div><pre id="logText"></pre></div>
@@ -99,10 +114,36 @@ async function checkVersion() {
   } catch {}
 }
 setInterval(checkVersion, 60000); checkVersion();
+let office = null, officeLoading = null, team = null, roomOpen = null;
+function ensureOffice() {
+  if (officeLoading) return officeLoading;
+  $('#officeWrap').classList.remove('hide');
+  officeLoading = import('/office.js').then(m => { office = m.createOffice($('#office3d'), k => { roomOpen = k; showRoom(); }); })
+    .catch(e => { $('#office3d').innerHTML = `<p class="bad" style="padding:16px">Không mở được văn phòng 3D: ${esc(e.message)}</p>`; });
+  return officeLoading;
+}
+function showRoom() {
+  const el = $('#roomPanel');
+  if (!roomOpen || !team) return el.classList.add('hide');
+  const m = team.meta.find(x => x.key === roomOpen), s = team.state[roomOpen] || {status: 'chờ', log: []};
+  if (!m) return el.classList.add('hide');
+  el.classList.remove('hide');
+  el.innerHTML = `<div class="row" style="justify-content:space-between"><b>${m.emoji} ${esc(m.name)}</b><button onclick="roomOpen=null;showRoom()">✕</button></div>
+    <p class="sub" style="margin:4px 0">${esc(m.role)}</p>
+    <p style="margin:4px 0">Trạng thái: <b>${esc(s.status)}</b>${s.total ? ` · ${s.done}/${s.total}` : ''}${s.redo ? ` · sửa lại ${s.redo} lần` : ''} · ~${(s.usd || 0).toFixed(2)} USD</p>
+    ${s.task ? `<p style="margin:4px 0">Đang làm: ${esc(s.task)}</p>` : ''}
+    <pre>${esc((s.log || []).slice(-20).join('\n') || 'Chưa có nhật ký.')}</pre>`;
+}
+setInterval(() => { if (cur && !polling) loadTeam(); }, 5000);
 async function loadTeam() {
-  const el = $('#team'); if (!el || !cur) return;
+  if (!cur) return;
+  const el = $('#team');
   try {
     const t = await api(`film/${encodeURIComponent(cur)}/agents`);
+    team = t;
+    ensureOffice().then(() => { if (office) office.update(t.meta, t.state); });
+    showRoom();
+    if (!el) return;
     const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.k));
     el.innerHTML = t.meta.map(m => {
       const s = t.state[m.key] || {status: 'chờ', log: []};
@@ -132,7 +173,7 @@ async function newFilm() {
 }
 
 async function render() {
-  if (!cur) { app.innerHTML = `<div class="card"><h2>Chưa có phim nào</h2><p class="sub">Bấm “+ Phim mới” để bắt đầu.</p></div>`; return; }
+  if (!cur) { $('#officeWrap').classList.add('hide'); app.innerHTML = `<div class="card"><h2>Chưa có phim nào</h2><p class="sub">Bấm “+ Phim mới” để bắt đầu.</p></div>`; return; }
   st = await api('film/' + encodeURIComponent(cur));
   const s = st.summary, ch = st.chapters;
   const stat = (v, l) => `<div><b>${v ?? 0}</b><span>${l}</span></div>`;
@@ -147,7 +188,7 @@ async function render() {
       <div class="row">${['review','pause'].includes(st.blocked.kind) ? `<button class="p" onclick="approveStep()">✔ Cho qua bước này</button>` : ''}
       ${['credit','login'].includes(st.blocked.kind) ? `<button class="p" onclick="flowLoginDlg()">🔑 Đăng nhập tài khoản Flow khác</button>` : ''}
       <button onclick="run({action:'auto'})">▶ Chạy tiếp</button></div></div>` : ''}
-    <h3 style="font-size:15px;margin:14px 0 0">Các phòng ban</h3><div class="team" id="team"></div>
+    <details style="margin-top:10px"><summary>Chi tiết từng phòng (dạng thẻ)</summary><div class="team" id="team"></div></details>
     ${st.reviews && st.reviews.items.length ? `<details style="margin-top:8px"><summary>🕵️ Phòng Duyệt: ${st.reviews.passed} đạt · ${st.reviews.failed} chưa đạt</summary>
       ${st.reviews.items.map(r => `<div class="rv"><b class="${r.pass ? 'ok' : 'bad'}">${r.pass ? 'ĐẠT' : 'CHƯA ĐẠT'}</b> ${esc(r.item)}${r.score != null ? ` · ${r.score}/10` : ''} <span class="muted">${esc(r.time || '')}</span>
       ${(r.issues || []).length ? `<ul>${r.issues.slice(0, 6).map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}</div>`).join('')}</details>` : ''}

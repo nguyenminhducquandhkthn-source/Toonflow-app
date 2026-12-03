@@ -33,7 +33,7 @@ except Exception:
 
 here = core.here
 codeFiles = ["app.py", "core.py", "film.py", "llm.py", "agents.py", "review.py", "flow.py", "sound.py", "capcut.py", "publish.py",
-             os.path.join("web", "index.html")]
+             os.path.join("web", "index.html"), os.path.join("web", "office.js")]
 codeStamp = lambda: max(os.path.getmtime(os.path.join(here, f)) for f in codeFiles if os.path.exists(os.path.join(here, f)))
 startStamp = codeStamp()
 configPath = os.path.join(here, "config.json")
@@ -452,6 +452,12 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and u.path.strip("/") in ("icon.svg", "icon.png", "appleTouchIcon.png", "rocesFilm.ico"):
             path = os.path.join(here, "web", u.path.strip("/"))
             return self.send(200, open(path, "rb").read(), mimetypes.guess_type(path)[0] or "image/x-icon")
+        if method == "GET" and (u.path == "/office.js" or u.path.startswith("/vendor/")):
+            rel = os.path.normpath(u.path.strip("/"))
+            path = os.path.join(here, "web", rel)
+            if rel.startswith("..") or not os.path.isfile(path):
+                return self.send(404, {"error": "not found"})
+            return self.send(200, open(path, "rb").read(), "text/javascript; charset=utf-8")
         if parts[0] != "api":
             return self.send(404, {"error": "not found"})
         p = parts[1:]
