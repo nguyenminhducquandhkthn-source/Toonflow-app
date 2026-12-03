@@ -1,24 +1,26 @@
-"""Đội AI agent của RocesFilm: bảng trạng thái từng agent + agent QA kiểm tra kết quả.
+"""Các phòng ban của RocesFilm: mỗi phòng một AI chính, Giám đốc điều phối, Phòng Duyệt chấm sau MỖI bước.
 
-Mỗi phim có file agents.json (trạng thái, việc đang làm, tiến độ, chi phí ước tính, nhật ký ngắn của từng agent).
-Đạo diễn (film.cmdAuto) giao việc cho từng agent; mỗi kết quả đi qua QA, chưa đạt thì trả lại kèm góp ý.
+Mỗi phim có file agents.json (trạng thái, việc đang làm, tiến độ, chi phí ước tính, nhật ký ngắn của từng phòng).
+Kiểm tra theo quy tắc (độ dài, đủ cảnh, lỗi shot...) nằm ở đây; chấm chất lượng bằng AI nằm ở review.py.
 """
 import json, os, re, statistics, threading, time
 
 AGENTS = [
-    ("director", "🎬", "Đạo diễn", "Điều phối cả đội, đọc báo cáo QA, quyết định làm lại"),
-    ("research", "🔎", "Nghiên cứu", "vidIQ + tìm web: kênh, đối thủ, từ khóa, chọn chủ đề"),
-    ("writer", "✍️", "Biên kịch", "Dàn ý cả phim và kịch bản từng chương"),
-    ("assets", "🧬", "Asset Bible", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ (anchor)"),
-    ("shots", "🎥", "Quay phim", "Bóc micro-shot: cỡ cảnh, góc máy, ánh sáng, chuyển động"),
-    ("qa", "🕵️", "QA / Continuity", "Kiểm tra mỗi kết quả, trả lại kèm góp ý"),
-    ("video", "🎞", "Video", "Tạo clip bằng Gemini Omni Flash"),
-    ("voice", "🎙", "Giọng đọc", "Đọc thoại bằng ElevenLabs"),
+    ("director", "🎬", "Giám đốc", "Điều phối các phòng, đọc báo cáo Phòng Duyệt, trả việc về phòng phải sửa"),
+    ("research", "🔎", "1. Nghiên cứu", "vidIQ + tìm web: kênh, đối thủ, từ khóa mới, chọn chủ đề"),
+    ("writer", "✍️", "2. Biên kịch", "Dàn ý cả phim và kịch bản từng chương"),
+    ("art", "🎨", "3. Mỹ thuật", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ (anchor)"),
+    ("dop", "🎥", "4. Đạo diễn hình ảnh", "Bóc micro-shot: cỡ cảnh, góc máy, ánh sáng, chuyển động; xuất prompt"),
+    ("camera", "🎞", "5. Quay phim AI", "Tạo clip bằng Google Flow, báo khi hết credit"),
+    ("sound", "🎙", "6. Âm thanh", "Giọng đọc ElevenLabs + nhạc nền theo cảm xúc từng chương"),
+    ("edit", "✂️", "7. Dựng phim", "Gói dựng + bản nháp CapCut, học cách edit của đối thủ"),
+    ("publish", "📣", "8. Phát hành", "Tiêu đề, mô tả, tag, chương, thumbnail cho YouTube"),
+    ("review", "🕵️", "Phòng Duyệt", "Chấm lỗi và chất lượng sau mỗi bước, chưa đạt thì trả về kèm góp ý"),
 ]
 META = {k: dict(emoji=e, name=n, role=r) for k, e, n, r in AGENTS}
 MAX_REDO = 2
 
-# Giá ước tính USD / 1 triệu token (đổi được bằng biến môi trường trong 🧰 Công cụ)
+# Giá ước tính USD / 1 triệu token (đổi được bằng biến môi trường)
 PRICE = {"claude": ("CLAUDE_PRICE_IN", 5.0, "CLAUDE_PRICE_OUT", 25.0), "gemini": ("GEMINI_PRICE_IN", 1.25, "GEMINI_PRICE_OUT", 10.0)}
 
 
@@ -28,11 +30,10 @@ class Board:
         self.lock = threading.Lock()
         self.current = "director"
         try:
-            self.data = json.load(open(self.path, encoding="utf-8"))
+            old = json.load(open(self.path, encoding="utf-8"))
         except Exception:
-            self.data = {}
-        for k in META:
-            self.data.setdefault(k, {"status": "chờ", "task": "", "done": 0, "total": 0, "usd": 0.0, "redo": 0, "log": []})
+            old = {}
+        self.data = {k: old.get(k) or {"status": "chờ", "task": "", "done": 0, "total": 0, "usd": 0.0, "redo": 0, "log": []} for k in META}
 
     def save(self):
         with self.lock:
@@ -41,13 +42,13 @@ class Board:
             os.replace(tmp, self.path)
 
     def start(self):
-        for k, v in self.data.items():
+        for v in self.data.values():
             v.update(status="chờ", task="", done=0, total=0)
         self.save()
 
     def set(self, key, **kw):
         self.data[key].update({k: v for k, v in kw.items() if v is not None})
-        if kw.get("status") == "đang làm":
+        if kw.get("status") == "đang làm" and key != "review":
             self.current = key
         self.save()
 
@@ -60,12 +61,13 @@ class Board:
         self.save()
 
     def cost(self, usd, key=None):
-        self.data[key or self.current]["usd"] = round(self.data[key or self.current]["usd"] + usd, 4)
+        k = key or self.current
+        self.data[k]["usd"] = round(self.data[k]["usd"] + usd, 4)
         self.save()
 
 
 def usageHook(board):
-    """Gắn vào llm.onUsage: cộng chi phí ước tính cho agent đang làm."""
+    """Gắn vào llm.onUsage: cộng chi phí ước tính cho phòng đang làm."""
     def hook(api, tokIn, tokOut):
         kin, din, kout, dout = PRICE.get(api, PRICE["claude"])
         pin = float(os.environ.get(kin) or din)
@@ -74,7 +76,7 @@ def usageHook(board):
     return hook
 
 
-# ---------------- QA ----------------
+# ---------------- kiểm tra theo quy tắc (Phòng Duyệt dùng trước khi chấm bằng AI) ----------------
 def qaResearch(base):
     p = os.path.join(base, "research", "brief.md")
     if not os.path.exists(p):
@@ -96,11 +98,12 @@ def chapterMinutes(film, cid):
 
 def qaScript(path, allPaths, film):
     """Kịch bản chương: có khối cảnh, đủ dài so với thời lượng chương và so với các chương khác."""
+    if not os.path.exists(path):
+        return ["Chưa có kịch bản."]
     txt = open(path, encoding="utf-8").read()
     cid = os.path.splitext(os.path.basename(path))[0]
     issues = []
-    scenes = re.findall(r"(?m)^### (C\d+)", txt)
-    if not scenes:
+    if not re.findall(r"(?m)^### (C\d+)", txt):
         issues.append("Không có khối cảnh nào dạng '### Cxx – ...' như mẫu yêu cầu.")
     lens = [len(open(p, encoding="utf-8").read()) for p in allPaths if p != path and os.path.exists(p)]
     if len(lens) >= 2 and len(txt) < 0.45 * statistics.median(lens):
@@ -111,6 +114,14 @@ def qaScript(path, allPaths, film):
     if txt.rstrip().endswith((",", "–", " -", ":", ";")):
         issues.append("Kịch bản có vẻ bị cắt ngang ở cuối. Viết lại trọn vẹn đến hết chương.")
     return issues
+
+
+def qaAssets(film):
+    """Mọi nhân vật, bối cảnh đang dùng đều có anchor."""
+    used = {sc.get("location") for sc in film["scenes"]} | {s.get(k) for s in film["shots"] for k in ("char1", "char2")}
+    issues = [f"{t}: chưa có anchor (mô tả cố định ngoại hình/bối cảnh)." for t, a in film["assets"].items() if not a.get("anchor")]
+    issues += [f"{t}: đang được cảnh/shot dùng nhưng chưa có trong ASSET_BIBLE." for t in sorted(x for x in used if x and x not in film["assets"] and x != "NARRATOR")]
+    return issues[:20]
 
 
 def qaBreakdown(scriptPath, film, errors):

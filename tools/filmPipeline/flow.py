@@ -1,0 +1,164 @@
+"""🎞 Phòng Quay phim AI: tạo clip bằng Google Flow trên tài khoản của bạn.
+
+Flow không có API chính thức, nên app gọi công cụ mã nguồn mở gflow-cli (MIT, không thuộc Google):
+nó mở Chrome thật với hồ sơ Flow bạn đã đăng nhập, dán prompt, chờ và tải clip về. Mỗi clip trừ credit Flow.
+  Cài một lần:  pip install gflow-cli   rồi   playwright install chromium
+  Đăng nhập:    nút "Đăng nhập tài khoản Flow" trong 🧰 Công cụ (gflow auth login --profile <tên> --browser chrome)
+Hết credit → app DỪNG và báo; bạn đăng nhập tài khoản khác (tên hồ sơ mới) rồi bấm ▶ Chạy hết để làm tiếp.
+
+VIDEO_ENGINE: flow (mặc định) | omni (Gemini Omni Flash qua API, tính tiền theo giây) | manual (bạn tự tạo trên Flow).
+"""
+import json, os, re, shutil, subprocess, sys
+
+OUT_OF_CREDIT = ("credit", "quota", "insufficient", "not enough", "hết")
+
+
+def env(k, d=""):
+    return (os.environ.get(k) or d).strip()
+
+
+class OutOfCredit(Exception):
+    pass
+
+
+class NeedLogin(Exception):
+    pass
+
+
+def gflowCmd():
+    """Lệnh gflow: chương trình gflow trên PATH, hoặc chạy qua python -m."""
+    exe = env("FLOW_CLI") or shutil.which("gflow")
+    if not exe:  # pip cài vào thư mục Scripts cạnh python.exe, có khi không nằm trong PATH
+        for d in (os.path.dirname(sys.executable), os.path.join(os.path.dirname(sys.executable), "Scripts")):
+            for n in ("gflow.exe", "gflow"):
+                if os.path.isfile(os.path.join(d, n)):
+                    exe = os.path.join(d, n)
+    if exe:
+        return [exe]
+    try:
+        import importlib.util
+        if importlib.util.find_spec("gflow_cli"):
+            return [sys.executable, "-m", "gflow_cli"]
+    except Exception:
+        pass
+    return None
+
+
+def run(args, timeout=1800):
+    cmd = gflowCmd()
+    if not cmd:
+        raise FileNotFoundError("Chưa cài gflow-cli. Mở cửa sổ lệnh và chạy: pip install gflow-cli  rồi  playwright install chromium")
+    kw = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000  # không bật cửa sổ đen
+    return subprocess.run(cmd + args, **kw)
+
+
+def profileArgs():
+    p = env("FLOW_PROFILE")
+    return ["--profile", p] if p else []
+
+
+def credits():
+    """Số credit Flow còn lại của hồ sơ đang dùng (None nếu không đọc được)."""
+    try:
+        r = run(["credits", "user", "--json"] + profileArgs(), timeout=300)
+    except Exception:
+        return None
+    if r.returncode == 3:
+        raise NeedLogin("Phiên đăng nhập Flow đã hết hạn.")
+    try:
+        data = json.loads(r.stdout[r.stdout.find("{"):])
+        for k in ("credits", "total_credits"):
+            if isinstance(data.get(k), (int, float)):
+                return data[k]
+    except Exception:
+        pass
+    return None
+
+
+def login(profile):
+    """Mở Chrome để bạn đăng nhập tài khoản Google có Flow (bạn tự nhập mật khẩu)."""
+    args = ["auth", "login", "--browser", "chrome"] + (["--profile", profile] if profile else [])
+    r = run(args, timeout=900)
+    print((r.stdout or "") + (r.stderr or ""))
+    return r.returncode == 0
+
+
+def snapDuration(model, seconds):
+    s = max(1, round(seconds))
+    if model.startswith("veo"):
+        return min((4, 6, 8), key=lambda x: (x < s, abs(x - s)))
+    if model == "omni-flash":
+        return min((4, 6, 8, 10), key=lambda x: (x < s, abs(x - s)))
+    return min(15, max(3, s))
+
+
+def generateFlow(clip, dst, refs):
+    model = env("FLOW_MODEL", "omni-1.2-flash")
+    if " " in model:  # giá trị cũ kiểu "Veo 3.1 - Quality"
+        model = "veo-quality" if "quality" in model.lower() else "veo-fast"
+    mode = "r2v" if refs else "t2v"
+    args = ["video", mode, clip["prompt"] + "\nNo text, no subtitles, no watermark.", "--model", model,
+            "--duration", str(snapDuration(model, clip["seconds"])), "--aspect", env("FLOW_ASPECT", "16:9"),
+            "--resolution", env("VIDEO_RESOLUTION", "720p"), "--out-file", dst, "--json"] + profileArgs()
+    for r in refs[:7 if model.startswith("omni") else 3]:
+        args += ["--ref", r]
+    r = run(args)
+    text = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 0 and os.path.exists(dst):
+        return
+    if r.returncode == 3:
+        raise NeedLogin("Phiên đăng nhập Flow đã hết hạn.")
+    low = text.lower()
+    if r.returncode in (4, 45) or any(w in low for w in OUT_OF_CREDIT):
+        left = credits()
+        if left is None or left <= 0 or r.returncode == 45 or "credit" in low:
+            raise OutOfCredit(f"còn {left if left is not None else '?'} credit")
+    raise RuntimeError(f"gflow lỗi {r.returncode}: {text.strip()[-300:]}")
+
+
+def anchorRefs(outDir, clip):
+    """Ảnh tham chiếu nhân vật/bối cảnh (output/anchors/<TAG>.png|jpg) để Flow giữ đúng khuôn mặt, trang phục."""
+    adir = os.path.join(outDir, "anchors")
+    refs = []
+    for t in clip.get("tags", []):
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            p = os.path.join(adir, t + ext)
+            if os.path.exists(p):
+                refs.append(p)
+                break
+    return refs
+
+
+def clipsFor(outDir, mode):
+    clips = json.load(open(os.path.join(outDir, "clips.json"), encoding="utf-8"))
+    if mode == "ch1":
+        first = next((c["chapter"] for c in clips if c["chapter"]), "")
+        clips = [c for c in clips if c["chapter"] == first]
+    return clips
+
+
+def makeClip(outDir, clip):
+    """Tạo 1 clip theo VIDEO_ENGINE. Ném OutOfCredit / NeedLogin để Giám đốc dừng và báo bạn."""
+    vdir = os.path.join(outDir, "video")
+    os.makedirs(vdir, exist_ok=True)
+    dst = os.path.join(vdir, clip["id"] + ".mp4")
+    engine = env("VIDEO_ENGINE", "flow")
+    if engine == "omni":
+        import video
+        open(dst, "wb").write(video.generate(clip["prompt"], clip["seconds"], env("VIDEO_RESOLUTION", "720p"), env("FLOW_ASPECT", "16:9")))
+        return 0.07 * max(3, clip["seconds"])
+    if engine == "manual":
+        raise NeedLogin(f"Chế độ tự làm: tạo clip {clip['id']} trên Flow từ output/flow/, lưu thành output/video/{clip['id']}.mp4")
+    generateFlow(clip, dst, anchorRefs(outDir, clip))
+    return 0.0
+
+
+def checkClip(path, clip):
+    """Kiểm tra theo quy tắc: có file, không quá nhỏ (clip lỗi thường < 50 KB)."""
+    if not os.path.exists(path):
+        return ["Chưa có file clip."]
+    if os.path.getsize(path) < 50 * 1024:
+        return [f"File clip quá nhỏ ({os.path.getsize(path)} byte), có thể bị lỗi khi tải."]
+    return []

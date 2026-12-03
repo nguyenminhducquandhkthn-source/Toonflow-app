@@ -1,0 +1,169 @@
+"""🕵️ Phòng Duyệt: chấm kết quả của MỖI bước trước khi sang phòng kế tiếp.
+
+Mỗi lần chấm = kiểm tra theo quy tắc (agents.qa*) + AI đọc kết quả theo tiêu chí của bước đó.
+ĐẠT  → ghi review/status.json, phòng kế tiếp được làm.
+CHƯA ĐẠT → trả về phòng phụ trách kèm góp ý; sau agents.MAX_REDO lần vẫn chưa đạt thì DỪNG và hỏi người dùng
+(bấm "Cho qua" trong app, hoặc tự sửa rồi chạy lại).
+"""
+import base64, json, os, time, urllib.request
+import agents, llm
+
+# Tiêu chí từng bước (giống bảng "Phòng Duyệt kiểm gì ở từng bước" trên sơ đồ)
+CRITERIA = {
+    "research": "Số liệu có nguồn (vidIQ/web), chủ đề hợp định hướng kênh, không trùng y hệt video đối thủ đã làm, từ khóa có lượt tìm và mức cạnh tranh hợp lý, tiêu đề hấp dẫn.",
+    "outline": "Đủ chương cho thời lượng phim, mạch truyện chặt (mở đầu gây tò mò, cao trào, kết), mỗi chương có mục tiêu rõ, nhân vật và bối cảnh nhất quán, bám chủ đề đã chọn.",
+    "script": "Đủ dài cho thời lượng chương, không bị cắt ngang, mở đầu chương cuốn, thoại tự nhiên và đúng tính cách, lời dẫn giàu hình ảnh, bám dàn ý, không mâu thuẫn với chương trước, đúng ngôn ngữ kênh.",
+    "assets": "Mọi nhân vật, bối cảnh, đạo cụ có mô tả cố định (anchor) đủ cụ thể để AI vẽ giống nhau mọi shot (tuổi, khuôn mặt, tóc, trang phục, màu), không mâu thuẫn giữa các asset, hợp thời đại câu chuyện.",
+    "shots": "Đủ cảnh như kịch bản, không lặp góc máy liên tiếp, mỗi shot tối đa 8 giây, cỡ cảnh và chuyển động phục vụ cảm xúc, thoại khớp shot, prompt rõ ràng.",
+    "clip": "Khuôn mặt và trang phục đúng mô tả nhân vật, không méo hình, không thừa ngón tay hay vật thể lạ, không chữ lạ trên hình, đúng nội dung prompt, chuyển động tự nhiên.",
+    "editStyle": "Phân tích có dẫn chứng từ video đối thủ cụ thể (thể loại nhạc, nhịp cắt, chuyển cảnh, âm lượng), đủ để áp dụng.",
+    "music": "Nhạc hợp cảm xúc từng chương, có nguồn và giấy phép dùng thương mại, không có lời (để không lấn giọng), âm lượng nhạc thấp hơn giọng đọc.",
+    "voice": "Đủ file cho mọi câu thoại và lời dẫn, đúng giọng từng nhân vật, đọc đúng chữ, âm lượng đều.",
+    "edit": "Đủ clip đúng thứ tự, giọng và phụ đề đặt đúng thời điểm, nhạc nền nhỏ hơn giọng, nhịp và chuyển cảnh theo phong cách đối thủ làm tốt, tổng thời lượng hợp lý.",
+    "publish": "Tiêu đề ≤100 ký tự, chứa từ khóa chính, gây tò mò nhưng không lừa người xem; mô tả có mốc chương bắt đầu 00:00; tag đúng chủ đề (tổng ≤500 ký tự); thumbnail rõ một ý; hợp chính sách YouTube.",
+}
+
+SYSTEM = """Bạn là trưởng PHÒNG DUYỆT của một xưởng phim AI làm phim dài cho YouTube.
+Nhiệm vụ: chấm kết quả một bước, tìm LỖI và chỗ CHƯA HAY, rồi góp ý cụ thể để phòng phụ trách sửa.
+Khắt khe nhưng công bằng: chỉ đánh trượt khi có lỗi thật hoặc chất lượng dưới mức phát hành được.
+Mỗi góp ý phải chỉ rõ vị trí (chương/cảnh/shot/asset) và cách sửa, viết bằng tiếng Việt.
+Trả về DUY NHẤT một khối JSON:
+{"pass": true/false, "score": 0-10, "issues": ["lỗi hoặc điểm chưa hay + cách sửa", ...], "good": ["điểm tốt", ...]}
+"pass" = true chỉ khi score >= ngưỡng đạt và không còn lỗi nghiêm trọng."""
+
+
+class Blocked(SystemExit):
+    """Phòng Duyệt chặn: đã sửa tối đa mà vẫn chưa đạt, hoặc cần người dùng làm gì đó (hết credit, đăng nhập...)."""
+
+
+def env(k, d=""):
+    return (os.environ.get(k) or d).strip()
+
+
+class Gate:
+    def __init__(self, base, board, api):
+        self.base, self.B, self.api = base, board, api
+        self.dir = os.path.join(base, "review")
+        os.makedirs(self.dir, exist_ok=True)
+        self.statusPath = os.path.join(self.dir, "status.json")
+        try:
+            self.status = json.load(open(self.statusPath, encoding="utf-8"))
+        except Exception:
+            self.status = {}
+
+    # ---- lưu trạng thái ----
+    def approved(self):
+        try:
+            return set(json.load(open(os.path.join(self.dir, "approved.json"), encoding="utf-8")))
+        except Exception:
+            return set()
+
+    def passed(self, item):
+        return item in self.approved() or bool(self.status.get(item, {}).get("pass"))
+
+    def record(self, item, res):
+        self.status[item] = dict(res, time=time.strftime("%Y-%m-%d %H:%M"))
+        json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with open(os.path.join(self.dir, "log.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict(item=item, **self.status[item]), ensure_ascii=False) + "\n")
+
+    def forget(self, prefix):
+        """Xóa kết quả chấm cũ của item (vd "edit") hoặc cả nhóm (vd "clip" xóa mọi "clip:...")."""
+        self.status = {k: v for k, v in self.status.items() if not (k == prefix or k.startswith(prefix + ":"))}
+        json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+    def block(self, dept, item, title, issues, kind="review", action=""):
+        data = dict(dept=dept, deptName=agents.META[dept]["name"], item=item, title=title, issues=issues[:12], kind=kind,
+                    action=action, time=time.strftime("%Y-%m-%d %H:%M"))
+        json.dump(data, open(os.path.join(self.dir, "blocked.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        self.B.set(dept, status="chờ bạn")
+        self.B.set("review", status="chặn", task=title)
+        self.B.say("director", f"DỪNG ở '{title}'. {action or 'Cần bạn xem: bấm “Cho qua” nếu chấp nhận, hoặc sửa tay rồi bấm ▶ Chạy hết.'}")
+        raise Blocked(f"Phòng Duyệt chặn ở '{title}': " + " | ".join(issues[:5]))
+
+    def clearBlock(self):
+        p = os.path.join(self.dir, "blocked.json")
+        if os.path.exists(p):
+            os.remove(p)
+
+    # ---- chấm ----
+    def judge(self, kind, item, title, rules=None, material=None, video=None):
+        """Chấm một sản phẩm. rules: hàm trả danh sách lỗi quy tắc; material: hàm trả văn bản cho AI đọc;
+        video: (đường dẫn mp4, mô tả) để Gemini xem clip. Trả dict(pass, score, issues, good)."""
+        self.B.set("review", status="đang làm", task=f"Chấm: {title}")
+        issues = list(rules() if rules else [])
+        res = dict(score=None, good=[])
+        if not issues and env("REVIEW_AI", "on") != "off":
+            try:
+                if video:
+                    res = self.aiVideo(kind, *video)
+                elif material:
+                    res = self.aiText(kind, title, material())
+            except SystemExit as e:
+                print(f"   (Phòng Duyệt không gọi được AI: {e}; chỉ chấm theo quy tắc)")
+            except Exception as e:
+                print(f"   (Phòng Duyệt không gọi được AI: {e}; chỉ chấm theo quy tắc)")
+            if res.get("pass") is False:
+                issues += res.get("issues") or [f"Điểm {res.get('score')}/10, dưới ngưỡng đạt. Nâng chất lượng theo tiêu chí."]
+        ok = not issues
+        out = {"pass": ok, "score": res.get("score"), "issues": issues, "good": res.get("good") or []}
+        self.record(item, out)
+        sc = f" ({out['score']}/10)" if out["score"] is not None else ""
+        if ok:
+            self.B.say("review", f"ĐẠT{sc}: {title}")
+        else:
+            self.B.say("review", f"CHƯA ĐẠT{sc}: {title}: " + " | ".join(issues[:6]))
+        self.B.set("review", status="chờ", task="")
+        return out
+
+    def aiText(self, kind, title, text):
+        minScore = env("REVIEW_MIN_SCORE", "7")
+        user = (f"## BƯỚC: {title}\n## TIÊU CHÍ\n{CRITERIA.get(kind, '')}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n"
+                f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}")
+        data = llm.extractJson(llm.call(self.api, SYSTEM, user))
+        data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
+        return data
+
+    def aiVideo(self, kind, path, desc):
+        """Gemini xem clip (gửi thẳng file mp4 nhỏ hơn 18 MB). Không có khóa Gemini thì chỉ chấm theo quy tắc."""
+        key = env("GEMINI_API_KEY")
+        if not key or os.path.getsize(path) > 18 * 1024 * 1024:
+            return dict(score=None, good=[])
+        minScore = env("REVIEW_MIN_SCORE", "7")
+        body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
+                "contents": [{"role": "user", "parts": [
+                    {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(open(path, "rb").read()).decode()}},
+                    {"text": f"## TIÊU CHÍ\n{CRITERIA[kind]}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"}]}],
+                "generationConfig": {"maxOutputTokens": 4096}}
+        model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
+        res = llm.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+        u = res.get("usageMetadata", {})
+        llm.usage("gemini", u.get("promptTokenCount"), u.get("candidatesTokenCount"))
+        data = llm.extractJson("".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"]))
+        data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
+        return data
+
+    # ---- vòng làm → duyệt → sửa ----
+    def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None):
+        """Phòng `dept` làm `item`; Phòng Duyệt chấm; chưa đạt thì trả về kèm góp ý (tối đa MAX_REDO lần), rồi chặn.
+        make(feedback) tạo sản phẩm; exists() cho biết đã có sản phẩm chưa (có rồi thì chấm luôn, không làm lại);
+        redo() dọn sản phẩm cũ trước khi làm lại (vd xóa clip hỏng)."""
+        if self.passed(item) and (exists is None or exists()):
+            return True
+        self.B.set(dept, status="đang làm", task=title)
+        feedback = None
+        have = exists() if exists else False
+        for attempt in range(agents.MAX_REDO + 1):
+            if not have or attempt:
+                if attempt and redo:
+                    redo()
+                self.B.say(dept, title + (f" (làm lại lần {attempt}, theo góp ý Phòng Duyệt)" if attempt else ""))
+                make(feedback)
+            res = self.judge(kind, item, title, rules, material, video() if video else None)
+            if res["pass"]:
+                return True
+            self.B.data[dept]["redo"] += 1
+            if attempt < agents.MAX_REDO:
+                self.B.say("director", f"Trả {agents.META[dept]['name']} sửa '{title}' kèm góp ý của Phòng Duyệt.")
+            feedback = res["issues"]
+        self.block(dept, item, title, feedback)

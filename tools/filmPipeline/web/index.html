@@ -51,7 +51,10 @@ dialog::backdrop{background:#0007}
 label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
 .team{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-top:10px}
 .agent{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg)}
-.agent.work{border-color:var(--acc);box-shadow:0 0 10px var(--acc)}.agent.ok{border-color:var(--ok)}.agent.err{border-color:var(--bad)}
+.agent.work{border-color:var(--acc);box-shadow:0 0 10px var(--acc)}.agent.ok{border-color:var(--ok)}.agent.err,.agent.wait{border-color:var(--bad)}
+.agent.rev{grid-column:1/-1;background:linear-gradient(90deg,rgba(251,191,36,.08),transparent)}
+.blocked{border:1px solid var(--bad);background:rgba(239,68,68,.08);border-radius:10px;padding:10px 14px;margin-top:10px}
+.rv{font-size:13px;border-bottom:1px solid var(--line);padding:4px 0}
 .agent h4{margin:0;font-size:14px;display:flex;justify-content:space-between;gap:6px}.agent .st{font-size:12px;color:var(--mute);font-weight:400}
 .agent .task{font-size:13px;margin:4px 0;min-height:18px}.agent .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden}
 .agent .bar i{display:block;height:100%;background:var(--acc)}.agent .meta{font-size:12px;color:var(--mute);margin-top:4px}
@@ -66,7 +69,7 @@ label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
   <span style="flex:1"></span>
   <label class="muted">AI:</label>
   <select id="api"><option value="claude">Claude</option><option value="gemini">Gemini</option></select>
-  <button class="p" id="autoBtn" onclick="run({action:'auto'})" title="Một lần bấm: vidIQ/nghiên cứu → dàn ý → kịch bản → asset → micro-shot → xuất prompt → giọng đọc">▶ Chạy hết tự động</button>
+  <button class="p" id="autoBtn" onclick="run({action:'auto'})" title="Một lần bấm: 8 phòng ban chạy lần lượt, mỗi bước qua Phòng Duyệt: Nghiên cứu → Biên kịch → Mỹ thuật → Đạo diễn hình ảnh → Quay phim (Flow) → Âm thanh → Dựng (CapCut) → Phát hành">▶ Chạy hết tự động</button>
   <button onclick="openSettings()">🧰 Công cụ</button>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
@@ -103,7 +106,7 @@ async function loadTeam() {
     const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.k));
     el.innerHTML = t.meta.map(m => {
       const s = t.state[m.key] || {status: 'chờ', log: []};
-      const cls = s.status === 'đang làm' ? 'work' : s.status === 'xong' ? 'ok' : s.status === 'lỗi' ? 'err' : '';
+      const cls = (s.status === 'đang làm' ? 'work' : s.status === 'xong' ? 'ok' : s.status === 'lỗi' ? 'err' : ['chờ bạn','chặn'].includes(s.status) ? 'wait' : '') + (m.key === 'review' ? ' rev' : '');
       const pct = s.total ? Math.round(100 * s.done / s.total) : (s.status === 'xong' ? 100 : 0);
       return `<div class="agent ${cls}" title="${esc(m.role)}"><h4><span>${m.emoji} ${esc(m.name)}</span><span class="st">${esc(s.status)}</span></h4>
         <div class="task">${esc(s.task || m.role)}</div><div class="bar"><i style="width:${pct}%"></i></div>
@@ -139,7 +142,15 @@ async function render() {
     <div class="stats">${stat(s.chapters,'chương')}${stat(s.assets,'asset')}${stat(s.scenes,'cảnh')}${stat(s.shots,'micro-shot')}${stat(mins,'phút đã bóc')}</div>
     <div class="pipe" id="pipe">${(st.pipeline || []).map((p, i) => `<span data-k="${p.key}" class="${p.done ? 'done' : ''}"><i class="dot ${p.done ? 'on' : ''}"></i>${i + 1}. ${p.label}</span>`).join('')}</div>
     ${s.error ? `<p class="bad">${esc(s.error)}</p>` : ''}
-    <h3 style="font-size:15px;margin:14px 0 0">Đội AI agent</h3><div class="team" id="team"></div>
+    ${st.blocked ? `<div class="blocked"><b>⛔ ${st.blocked.kind === 'credit' ? 'Hết credit Flow' : 'Phòng Duyệt đang chặn'}: ${esc(st.blocked.title)}</b> <span class="muted">(${esc(st.blocked.deptName)})</span>
+      ${st.blocked.action ? `<p>${esc(st.blocked.action)}</p>` : ''}<ul>${st.blocked.issues.map(i => `<li>${esc(i)}</li>`).join('')}</ul>
+      <div class="row">${['review','pause'].includes(st.blocked.kind) ? `<button class="p" onclick="approveStep()">✔ Cho qua bước này</button>` : ''}
+      ${['credit','login'].includes(st.blocked.kind) ? `<button class="p" onclick="flowLoginDlg()">🔑 Đăng nhập tài khoản Flow khác</button>` : ''}
+      <button onclick="run({action:'auto'})">▶ Chạy tiếp</button></div></div>` : ''}
+    <h3 style="font-size:15px;margin:14px 0 0">Các phòng ban</h3><div class="team" id="team"></div>
+    ${st.reviews && st.reviews.items.length ? `<details style="margin-top:8px"><summary>🕵️ Phòng Duyệt: ${st.reviews.passed} đạt · ${st.reviews.failed} chưa đạt</summary>
+      ${st.reviews.items.map(r => `<div class="rv"><b class="${r.pass ? 'ok' : 'bad'}">${r.pass ? 'ĐẠT' : 'CHƯA ĐẠT'}</b> ${esc(r.item)}${r.score != null ? ` · ${r.score}/10` : ''} <span class="muted">${esc(r.time || '')}</span>
+      ${(r.issues || []).length ? `<ul>${r.issues.slice(0, 6).map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}</div>`).join('')}</details>` : ''}
     <p class="row" style="margin-top:10px"><a href="${fileUrl('film.xlsx', 1)}"><button>⬇ film.xlsx</button></a><span class="muted">Mở bằng Google Sheets/Excel để chỉnh tay, lưu đè rồi bấm Xuất lại.</span></p>
   </div>
 
@@ -180,23 +191,43 @@ async function render() {
     ${st.flow.length ? `<h3 style="font-size:15px;margin:14px 0 6px">Prompt Flow theo cảnh</h3><div class="row tabs">${st.flow.map(f => `<button onclick="showScene('${f}', this)">${esc(f.replace('.txt',''))}</button>`).join('')}</div><div id="scene"></div>` : ''}
   </div>
 
-  <div class="card"><h2><span class="n">5</span>Video tự động (Gemini Omni Flash)</h2>
-    <p class="sub">Tạo từng clip từ prompt đã xuất, có âm thanh, lưu ở output/video/. Veo trên Gemini API đã ngừng nên app dùng Omni Flash bằng khóa Gemini (720p khoảng 0,07 USD/giây). Chỉnh chế độ, độ phân giải, giới hạn USD trong <a href="#" onclick="openSettings('video');return false">🧰 Công cụ</a>.</p>
-    <div class="row"><button class="p" onclick="run({action:'video', mode:'ch1'})" ${st.outputs.includes('clips.json')?'':'disabled'}>🎬 Thử chương đầu</button>
-    <button onclick="if(confirm('Tạo video cả phim? Tốn phí Gemini theo số giây (phim 90 phút ở 720p khoảng 380 USD), dừng khi chạm giới hạn USD mỗi lần chạy.')) run({action:'video', mode:'all'})" ${st.outputs.includes('clips.json')?'':'disabled'}>🎬 Cả phim</button>
-    <span class="muted">${(st.videos||[]).length} clip mp4</span></div>
+  <div class="card"><h2><span class="n">5</span>Quay phim AI (Google Flow)</h2>
+    <p class="sub">Tạo từng clip trên Google Flow bằng tài khoản của bạn (qua công cụ gflow-cli, mở Chrome thật). Mỗi clip được Phòng Duyệt xem lại, hỏng thì quay lại.
+      Hết credit thì app dừng và báo để bạn đổi tài khoản. Cài đặt trong <a href="#" onclick="openSettings('flow');return false">🧰 Công cụ › Google Flow</a>.</p>
+    <div class="row"><button onclick="flowLoginDlg()">🔑 Đăng nhập tài khoản Flow</button><span class="muted">Hồ sơ đang dùng: <b>${esc((cfg && cfg.values.FLOW_PROFILE) || 'mặc định')}</b> · ${(st.videos||[]).length} clip mp4</span></div>
     ${(st.videos||[]).length ? `<details><summary>Xem clip</summary>${st.videos.slice(0, 60).map(v => `<div class="row"><span style="min-width:120px">${esc(v)}</span><video controls preload="none" width="320" src="${fileUrl('output/video/'+v)}"></video></div>`).join('')}</details>` : ''}
   </div>
 
-  <div class="card"><h2><span class="n">6</span>Giọng đọc (ElevenLabs)</h2>
-    <p class="sub">Đọc thoại và lời dẫn thành file mp3, đặt tên theo thứ tự thời gian. Cần khóa ElevenLabs và voice_id: nhập trong 🧰 Công cụ › ElevenLabs, hoặc cột voice_id của tab ASSET_BIBLE.</p>
-    <div class="row"><button class="p" onclick="run({action:'voice'})" ${st.outputs.includes('voice_lines.csv')?'':'disabled'}>🔊 Đọc thoại</button>
-    <span class="muted">${st.audio.length} file mp3</span></div>
-    ${st.audio.length ? `<details><summary>Nghe thử</summary>${st.audio.map(a => `<div class="row"><span style="min-width:260px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/audio/'+a)}"></audio></div>`).join('')}</details>` : ''}
+  <div class="card"><h2><span class="n">6</span>Âm thanh: nhạc nền + giọng đọc</h2>
+    <p class="sub">Học cách đối thủ chọn nhạc, lập nhạc theo cảm xúc từng chương, tạo nhạc không lời bằng ElevenLabs Music (cần gói trả phí để dùng thương mại; nguồn và giấy phép ghi ở output/music/LICENSE.md). Nhạc đặt thấp hơn giọng khoảng 20 dB.</p>
+    <div class="row"><button onclick="run({action:'voice'})" ${st.outputs.includes('voice_lines.csv')?'':'disabled'}>🔊 Chỉ đọc thoại</button>
+      <span class="muted">${(st.music||[]).length} đoạn nhạc · ${st.audio.length} file giọng</span>
+      ${(st.music||[]).length ? `<a href="${fileUrl('output/music/LICENSE.md')}" target="_blank"><button>📄 Giấy phép nhạc</button></a>` : ''}</div>
+    ${(st.music||[]).length ? `<details><summary>Nghe nhạc nền</summary>${st.music.map(a => `<div class="row"><span style="min-width:120px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/music/'+a)}"></audio></div>`).join('')}</details>` : ''}
+    ${st.audio.length ? `<details><summary>Nghe giọng</summary>${st.audio.map(a => `<div class="row"><span style="min-width:260px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/audio/'+a)}"></audio></div>`).join('')}</details>` : ''}
+  </div>
+
+  <div class="card"><h2><span class="n">7</span>Dựng phim (CapCut)</h2>
+    <p class="sub">Xếp clip, giọng, nhạc, phụ đề theo thời gian phim. Nếu máy có pycapcut và CapCut, app tạo sẵn bản nháp: mở CapCut là thấy dự án tên phim, chỉnh rồi xuất (CapCut không cho xuất tự động).</p>
+    <div class="row">${(st.capcut||[]).map(f => `<a href="${fileUrl('output/capcut/'+f, f.endsWith('.md') ? 0 : 1)}" ${f.endsWith('.md') ? 'target="_blank"' : ''}><button>${f.endsWith('.md') ? '📄' : '⬇'} ${esc(f)}</button></a>`).join('') || '<span class="muted">Chưa dựng.</span>'}</div>
+  </div>
+
+  <div class="card"><h2><span class="n">8</span>Phát hành</h2>
+    <p class="sub">Tiêu đề, mô tả có mốc chương, tag, 2 phương án thumbnail, bình luận ghim, kiểm tra từ khóa bằng vidIQ.</p>
+    <div class="row">${(st.publish||[]).includes('youtube.md') ? `<a href="${fileUrl('output/publish/youtube.md')}" target="_blank"><button class="p">📄 Gói đăng YouTube</button></a>` : '<span class="muted">Chưa có.</span>'}</div>
   </div>`;
   loadTeam();
 }
 
+async function approveStep() {
+  try { await api(`film/${encodeURIComponent(cur)}/run`, {action: 'approve'}); render(); } catch (e) { alert(e.message); }
+}
+function flowLoginDlg() {
+  openDlg('🔑 Đăng nhập tài khoản Flow', `<p class="sub">Mỗi tài khoản Google một tên hồ sơ (vd acc1, acc2). App mở Chrome, bạn tự đăng nhập Google ở đó. Xong, app dùng hồ sơ này để tạo clip; hết credit thì làm lại với tên mới.</p>
+    <input id="flowProfile" style="width:100%" placeholder="acc2" value="">`, async () => {
+      try { await api('flow-login', {profile: $('#flowProfile').value}); dlg.close(); poll(); } catch (e) { alert(e.message); } });
+  $('#dlgOk').textContent = 'Mở Chrome để đăng nhập';
+}
 function aiButtons(stage, file, disabled) {
   const d = disabled ? 'disabled' : '';
   return `<button class="p" ${d} onclick="run({action:'ai',stage:'${stage}',file:'${file}'})">▶ Chạy bằng AI</button>
@@ -266,7 +297,7 @@ async function autoDlg() {
     () => run({action: 'auto', idea: $('#idea').value, pauseOutline: $('#pauseOutline').checked, voice: $('#voiceOn').checked}));
   if (!cur) $('#dlgBody').insertAdjacentHTML('afterbegin', '<p class="sub">Chưa có phim: app sẽ tự tạo phim mới và đặt tên theo chủ đề AI chọn.</p>');
 }
-const stepKeys = ['research', 'outline', 'script', 'assets', 'breakdown', 'build', 'build', 'video', 'voice'];
+const stepKeys = ['research', 'writer', 'art', 'dop', 'camera', 'sound', 'edit', 'publish'];
 function markStep(log) {
   const m = [...log.matchAll(/\[BƯỚC (\d+)\/\d+\]/g)].pop();
   document.querySelectorAll('#pipe span').forEach(e => e.classList.toggle('now', !!m && e.dataset.k === stepKeys[m[1] - 1]));
@@ -309,7 +340,7 @@ async function openSettings(focus) {
     return `<details class="card" style="padding:10px 14px;margin-bottom:8px" ${t.id === focus ? 'open' : ''}><summary style="cursor:pointer"><b>${esc(t.name)}</b>
       <span class="muted"> · ${n}/${t.fields.length} ô đã điền</span>${t.link ? ` · <a href="${t.link}" target="_blank">mở trang</a>` : ''}</summary>
       ${t.fields.map(field).join('')}
-      ${['claude','gemini','elevenlabs'].includes(t.id) ? `<div class="row"><button onclick="testTool('${t.id}', this)">Kiểm tra khóa</button></div><pre id="t_${t.id}" class="hide"></pre>` : ''}</details>`;
+      ${['claude','gemini','elevenlabs','vidiq','flow'].includes(t.id) ? `<div class="row"><button onclick="testTool('${t.id}', this)">Kiểm tra khóa</button></div><pre id="t_${t.id}" class="hide"></pre>` : ''}</details>`;
   };
   openDlg('Công cụ & thông tin', `<p class="sub">Dán thông tin từng công cụ vào đây. App tự dùng khi cần: khóa API để chạy AI và đọc thoại, thông tin kênh và vidIQ để điền vào hướng dẫn nghiên cứu, dàn ý, kịch bản; cài đặt Flow để kiểm tra độ dài clip; mẫu Canva để mở nhanh. Tất cả lưu trong config.json trên máy bạn. Ô bí mật chỉ hiện 4 ký tự cuối; để nguyên nếu không đổi.</p>
     ${c.schema.map(card).join('')}`, saveSettings);

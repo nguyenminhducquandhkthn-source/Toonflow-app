@@ -19,7 +19,7 @@
 """
 import argparse, csv, datetime, json, os, re, sys, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import agents, core, llm, video
+import agents, capcut, core, flow, llm, publish, review, sound, video
 
 stageDir = os.path.join(core.here, "stagePrompts")
 
@@ -122,7 +122,7 @@ def breakdownChunked(api, system, user, src):
 def cmdAi(a):
     system, user = buildStage(a.stage, a.folder, a.file)
     if getattr(a, "feedback", None):
-        user += "\n\n## GÓP Ý CỦA QA (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(f"- {x}" for x in a.feedback)
+        user += "\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(f"- {x}" for x in a.feedback)
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = folderOf(a.folder)
     if a.stage == "script":
@@ -213,9 +213,13 @@ def step(n, total, text):
 
 
 def cmdAuto(a):
-    B = agents.Board(folderOf(a.folder))
+    base = folderOf(a.folder)
+    B = agents.Board(base)
     try:
         runTeam(a, B)
+    except review.Blocked:
+        B.set("director", status="chờ bạn")
+        raise
     except BaseException as e:
         B.set(B.current, status="lỗi")
         B.say("director", f"Dừng vì lỗi ở {agents.META[B.current]['name']}: {str(e)[:200] or type(e).__name__}")
@@ -224,142 +228,194 @@ def cmdAuto(a):
         llm.onUsage = None
 
 
+def readText(path, limit=60000):
+    return open(path, encoding="utf-8").read()[:limit] if os.path.exists(path) else ""
+
+
+def shotsText(film, cid):
+    scenes = {sc["id"] for sc in film["scenes"] if sc.get("chapter") == cid}
+    rows = [s for s in film["shots"] if s["scene"] in scenes] or [s for s in film["shots"] if s["scene"].startswith(cid)]
+    return "\n".join(f"{s['id']} | {s['end'] - s['start']:g}s | {s.get('size')}/{s.get('angle')}/{s.get('move')} | "
+                     f"{s.get('char1') or ''} {s.get('char2') or ''} | {s.get('action')} | {s.get('line') or ''}" for s in rows)
+
+
+def videoMode():
+    d = "all" if os.environ.get("VIDEO_ENGINE", "flow") in ("flow", "") else "ch1"
+    return (os.environ.get("VIDEO_MODE") or d).strip()
+
+
 def runTeam(a, B):
-    """Đạo diễn điều phối đội agent; bước nào đã có kết quả thì bỏ qua, nên có thể chạy lại để làm tiếp.
-    Mỗi kết quả đi qua agent QA; chưa đạt thì trả lại agent phụ trách kèm góp ý (tối đa agents.MAX_REDO lần)."""
+    """Giám đốc điều phối 8 phòng ban. Sau MỖI bước, Phòng Duyệt chấm: ĐẠT thì sang phòng kế,
+    CHƯA ĐẠT thì trả về phòng đó kèm góp ý (tối đa agents.MAX_REDO lần), vẫn chưa đạt thì dừng hỏi bạn.
+    Bước nào đã có kết quả và đã ĐẠT thì bỏ qua, nên bấm ▶ Chạy hết lại là làm tiếp từ chỗ dừng."""
     base = folderOf(a.folder)
+    xlsx = xlsxOf(a.folder)
     kb = os.path.join(base, "kichBan")
+    out = os.path.join(base, "output")
     brief = os.path.join(base, "research", "brief.md")
     B.start()
     llm.onUsage = agents.usageHook(B)
+    G = review.Gate(base, B, a.api)
+    G.clearBlock()
     ns = lambda **kw: argparse.Namespace(folder=a.folder, api=a.api, **kw)
-    T = 9
+    loadF = lambda: core.loadFilm(xlsx)
+    T = 8
+    B.set("director", status="đang làm", task="Điều phối 8 phòng, mỗi bước qua Phòng Duyệt")
 
-    def work(key, task, fn, qa=None, total=None):
-        """Giao việc cho agent; QA kiểm tra; chưa đạt thì làm lại kèm góp ý."""
-        B.set(key, status="đang làm", task=task, total=total)
-        B.say(key, task)
-        feedback = None
-        for attempt in range(agents.MAX_REDO + 1):
-            fn(feedback)
-            issues = qa() if qa else []
-            if not issues:
-                if qa:
-                    B.say("qa", f"ĐẠT: {task}")
-                break
-            B.data[key]["redo"] += 1
-            B.set("qa", status="đang làm", task=f"Kiểm tra: {task}")
-            B.say("qa", f"CHƯA ĐẠT ({task}): " + " | ".join(issues))
-            if attempt == agents.MAX_REDO:
-                B.say("director", f"Đã làm lại {agents.MAX_REDO} lần, vẫn còn lỗi ở '{task}'. Đi tiếp, cần người xem lại.")
-                break
-            B.say("director", f"Trả lại {agents.META[key]['name']} làm lại lần {attempt + 1}, kèm góp ý QA.")
-            B.set(key, status="đang làm")
-            feedback = issues
-        B.set("qa", status="chờ")
-
-    B.set("director", status="đang làm", task="Điều phối cả quy trình")
     # 1. Nghiên cứu
-    step(1, T, "Nghiên cứu chủ đề")
-    if getattr(a, "idea", None) or not os.path.exists(brief):
-        work("research", "Nghiên cứu kênh, đối thủ, từ khóa, chọn chủ đề",
-             lambda fb: cmdAiResearch(a), qa=lambda: agents.qaResearch(base))
-    else:
-        B.say("research", "Đã có nghiên cứu, bỏ qua.")
+    step(1, T, "Phòng Nghiên cứu: kênh, đối thủ, từ khóa, chủ đề")
+    if getattr(a, "idea", None):
+        G.forget("research")
+    G.step("research", "research", "research", "Nghiên cứu kênh, đối thủ, từ khóa, chọn chủ đề",
+           make=lambda fb: cmdAiResearch(a) if not fb else cmdAiResearch(argparse.Namespace(**{**vars(a), "idea": (ideaOf(base) + "\n\nGÓP Ý PHÒNG DUYỆT: " + "; ".join(fb)).strip()})),
+           exists=lambda: os.path.exists(brief) and not getattr(a, "idea", None),
+           rules=lambda: agents.qaResearch(base), material=lambda: readText(brief))
+    a.idea = None
     B.set("research", status="xong")
 
-    # 2. Dàn ý
-    step(2, T, "Lập dàn ý cả phim, chia chương")
-    if not any(f.startswith("dan_y_") for f in os.listdir(kb)):
-        work("writer", "Lập dàn ý cả phim, chia chương",
-             lambda fb: cmdAi(ns(stage="outline", file=brief, feedback=fb)),
-             qa=lambda: [] if any(f.startswith("dan_y_") for f in os.listdir(kb)) else ["Không tạo được dàn ý chương nào."])
-        if getattr(a, "pause", "") == "outline":
-            print("\n⏸ DỪNG ĐỂ DUYỆT: đọc dàn ý trong kichBan/dan_y_*.md (sửa nếu cần), rồi bấm ▶ Chạy hết lần nữa để viết kịch bản.")
-            return
-    else:
-        B.say("writer", "Đã có dàn ý, bỏ qua.")
-
-    # 3. Kịch bản (QA cả chương đã có, để bắt chương bị ngắn / cắt ngang)
-    step(3, T, "Viết kịch bản từng chương")
+    # 2. Biên kịch: dàn ý rồi từng chương
+    step(2, T, "Phòng Biên kịch: dàn ý và kịch bản từng chương")
+    hasOutline = lambda: any(f.startswith("dan_y_") for f in os.listdir(kb))
+    allOutlines = lambda: "\n\n".join(readText(os.path.join(kb, f), 20000) for f in sorted(os.listdir(kb)) if f.startswith("dan_y_"))
+    G.step("writer", "outline", "outline", "Dàn ý cả phim, chia chương",
+           make=lambda fb: cmdAi(ns(stage="outline", file=brief, feedback=fb)), exists=hasOutline,
+           rules=lambda: [] if hasOutline() else ["Không tạo được dàn ý chương nào."], material=allOutlines)
+    if getattr(a, "pause", "") == "outline" and not G.passed("approved:outline-read"):
+        G.block("writer", "approved:outline-read", "Bạn đọc dàn ý", ["Bạn chọn dừng sau dàn ý để tự đọc."], kind="pause",
+                action="Đọc dàn ý trong kichBan/dan_y_*.md (sửa nếu cần), rồi bấm “Cho qua” và ▶ Chạy hết.")
     outlines = sorted(f for f in os.listdir(kb) if f.startswith("dan_y_"))
     scriptPaths = [os.path.join(kb, f[6:]) for f in outlines]
     for n, f in enumerate(outlines, 1):
         path = os.path.join(kb, f[6:])
         B.set("writer", done=n - 1, total=len(outlines))
-        qa = lambda path=path: agents.qaScript(path, scriptPaths, core.loadFilm(xlsxOf(a.folder)))
-        if os.path.exists(path) and not qa():
-            continue
-        if os.path.exists(path):
-            B.say("qa", f"{f[6:]} đã có nhưng chưa đạt: " + " | ".join(qa()))
-        work("writer", f"Viết kịch bản {f[6:-3]}",
-             lambda fb, f=f: cmdAi(ns(stage="script", file=os.path.join(kb, f), feedback=fb)), qa=qa)
+        G.step("writer", "script", f"script:{f[6:-3]}", f"Kịch bản {f[6:-3]}",
+               make=lambda fb, f=f: cmdAi(ns(stage="script", file=os.path.join(kb, f), feedback=fb)),
+               exists=lambda path=path: os.path.exists(path),
+               rules=lambda path=path: agents.qaScript(path, scriptPaths, loadF()),
+               material=lambda path=path, f=f: f"### DÀN Ý CHƯƠNG\n{readText(os.path.join(kb, f), 15000)}\n\n### KỊCH BẢN\n{readText(path, 80000)}")
     B.set("writer", status="xong", done=len(outlines), total=len(outlines))
     files = sorted(f for f in os.listdir(kb) if f.endswith(".md") and not f.startswith(("_", "dan_y_")))
     if not files:
         sys.exit("Chưa có kịch bản trong kichBan/ (file bắt đầu bằng _ bị bỏ qua).")
 
-    # 4. Asset Bible
-    step(4, T, "Asset Bible (nhân vật, bối cảnh, đạo cụ)")
-    for n, f in enumerate(files, 1):
-        B.set("assets", done=n - 1, total=len(files))
-        stem = os.path.splitext(f)[0]
-        if os.path.exists(os.path.join(base, "aiOutput", f"{stem}_assets.json")) and not a.redo:
-            continue
-        work("assets", f"Khóa asset {stem}", lambda fb, f=f: cmdAi(ns(stage="assets", file=os.path.join(kb, f), feedback=fb)))
-    B.set("assets", status="đang làm", task="Viết bù anchor còn thiếu")
-    fillAnchors(a, base, kb)
-    B.set("assets", status="xong", done=len(files), total=len(files))
+    # 3. Mỹ thuật
+    step(3, T, "Phòng Mỹ thuật: Asset Bible (nhân vật, bối cảnh, đạo cụ)")
 
-    # 5. Micro-shot, QA theo từng chương
-    step(5, T, "Bóc micro-shot")
+    def makeArt(fb):
+        if fb:
+            src = os.path.join(kb, "_tat_ca_dan_y.md")
+            open(src, "w", encoding="utf-8").write(allOutlines())
+            return cmdAi(ns(stage="assets", file=src, feedback=fb))
+        for n, f in enumerate(files, 1):
+            B.set("art", done=n - 1, total=len(files))
+            if not os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(f)[0]}_assets.json")) or a.redo:
+                cmdAi(ns(stage="assets", file=os.path.join(kb, f)))
+        fillAnchors(a, base, kb)
+    artDone = lambda: all(os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(f)[0]}_assets.json")) for f in files)
+    G.step("art", "assets", "assets", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ", make=makeArt, exists=artDone,
+           rules=lambda: agents.qaAssets(loadF()),
+           material=lambda: "\n".join(f"- {t} ({x.get('type')}): {x.get('anchor')}" for t, x in loadF()["assets"].items()))
+    B.set("art", status="xong", done=len(files), total=len(files))
+
+    # 4. Đạo diễn hình ảnh: micro-shot từng chương, rồi xuất prompt
+    step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
     for n, f in enumerate(files, 1):
-        B.set("shots", done=n - 1, total=len(files))
+        B.set("dop", done=n - 1, total=len(files))
         stem, path = os.path.splitext(f)[0], os.path.join(kb, f)
 
-        def qa(path=path):
-            film = core.loadFilm(xlsxOf(a.folder))
+        def rules(path=path):
+            film = loadF()
             return agents.qaBreakdown(path, film, core.checkRules(film, core.loadLibrary())[0])
-        if os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo and not qa():
-            continue
-        work("shots", f"Bóc micro-shot {stem}", lambda fb, path=path: cmdAi(ns(stage="breakdown", file=path, feedback=fb)), qa=qa)
-    B.set("shots", status="xong", done=len(files), total=len(files))
-
-    # 6–7. Kiểm tra toàn phim và xuất
-    step(6, T, "Kiểm tra quy tắc")
-    B.set("qa", status="đang làm", task="Kiểm tra toàn phim")
-    errs = cmdCheck(argparse.Namespace(folder=a.folder))
-    B.say("qa", f"Toàn phim: {len(errs)} lỗi" + (" (xem log)" if errs else ""))
-    B.set("qa", status="xong")
-    step(7, T, "Xuất prompt Flow/Veo, CSV Canva, file thoại")
-    B.say("director", "Xuất prompt Flow, CSV Canva, danh sách thoại")
+        G.step("dop", "shots", f"shots:{stem}", f"Micro-shot {stem}",
+               make=lambda fb, path=path: cmdAi(ns(stage="breakdown", file=path, feedback=fb)),
+               exists=lambda stem=stem: os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo,
+               rules=rules, material=lambda stem=stem: shotsText(loadF(), stem))
+    B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+    B.set("dop", status="xong", done=len(files), total=len(files))
 
-    # 8. Video
-    step(8, T, "Tạo video từng clip (Gemini Omni Flash)")
-    B.set("video", status="đang làm", task="Tạo clip")
-    r = video.makeVideos(os.path.join(base, "output"), progress=lambda d, t: B.set("video", done=d, total=t))
-    B.cost(r["spent"], "video")
-    if r["fails"]:
-        B.say("qa", f"{len(r['fails'])} clip lỗi, trả lại Video thử lại một lần: {', '.join(r['fails'][:10])}")
-        r2 = video.makeVideos(os.path.join(base, "output"), only=set(r["fails"]))
-        B.cost(r2["spent"], "video")
-    B.set("video", status="xong")
-
-    # 9. Giọng
-    step(9, T, "Giọng đọc ElevenLabs")
-    B.set("voice", status="đang làm", task="Đọc thoại")
-    if getattr(a, "voice", True) is False:
-        B.say("voice", "Bỏ qua (đã tắt đọc giọng).")
-    elif not os.environ.get("ELEVENLABS_API_KEY"):
-        B.say("voice", "Bỏ qua: chưa có khóa ElevenLabs trong 🧰 Công cụ.")
+    # 5. Quay phim AI (Google Flow)
+    step(5, T, "Phòng Quay phim AI: tạo clip bằng Google Flow")
+    mode = videoMode()
+    engine = os.environ.get("VIDEO_ENGINE", "flow") or "flow"
+    if mode in ("off", "", "tat"):
+        B.say("camera", "Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
     else:
-        cmdVoice(a)
-    B.set("voice", status="xong")
+        if engine == "flow" and not flow.gflowCmd():
+            G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", ["Máy chưa có gflow-cli."], kind="setup",
+                    action="Cài gflow-cli (xem 🧰 Công cụ › Google Flow), đăng nhập tài khoản Flow, rồi bấm ▶ Chạy hết.")
+        clips = flow.clipsFor(out, mode)
+        B.say("camera", f"{len(clips)} clip ({'cả phim' if mode == 'all' else 'chương đầu'}) bằng {engine}")
+        for n, c in enumerate(clips, 1):
+            B.set("camera", done=n - 1, total=len(clips))
+            dst = os.path.join(out, "video", c["id"] + ".mp4")
+
+            def make(fb, c=c):
+                try:
+                    usd = flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else "")))
+                    if usd:
+                        B.cost(usd, "camera")
+                except flow.OutOfCredit as e:
+                    G.block("camera", f"clip:{c['id']}", f"Clip {c['id']}", [f"Hết credit Flow ({e})."], kind="credit",
+                            action="HẾT CREDIT FLOW: đổi tài khoản trong 🧰 Công cụ › Google Flow (đăng nhập hồ sơ mới), rồi bấm ▶ Chạy hết để làm tiếp.")
+                except flow.NeedLogin as e:
+                    G.block("camera", f"clip:{c['id']}", f"Clip {c['id']}", [str(e)], kind="login",
+                            action="Đăng nhập lại Flow trong 🧰 Công cụ › Google Flow, rồi bấm ▶ Chạy hết.")
+                except FileNotFoundError as e:
+                    G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", [str(e)], kind="setup", action=str(e))
+            G.step("camera", "clip", f"clip:{c['id']}", f"Clip {c['id']} ({c['seconds']:g}s)", make=make,
+                   exists=lambda dst=dst: os.path.exists(dst),
+                   rules=lambda dst=dst, c=c: flow.checkClip(dst, c),
+                   video=lambda dst=dst, c=c: (dst, c["prompt"]),
+                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst))
+        B.set("camera", done=len(clips), total=len(clips))
+    B.set("camera", status="xong")
+
+    # 6. Âm thanh: học đối thủ → kế hoạch nhạc → nhạc nền → giọng đọc
+    step(6, T, "Phòng Âm thanh: nhạc nền và giọng đọc")
+    if not os.environ.get("ELEVENLABS_API_KEY"):
+        G.block("sound", "setup:elevenlabs", "Khóa ElevenLabs", ["Chưa có khóa ElevenLabs để tạo nhạc nền và giọng đọc."], kind="setup",
+                action="Nhập khóa ElevenLabs (gói trả phí để dùng thương mại) trong 🧰 Công cụ, rồi bấm ▶ Chạy hết.")
+    G.step("sound", "editStyle", "editStyle", "Học cách đối thủ chọn nhạc và edit",
+           make=lambda fb: sound.learnStyle(base, a.api, fb), exists=lambda: os.path.exists(sound.stylePath(base)),
+           rules=lambda: sound.checkStyle(base), material=lambda: readText(sound.stylePath(base)))
+    G.step("sound", "music", "musicPlan", "Kế hoạch nhạc nền theo từng chương",
+           make=lambda fb: sound.planMusic(base, xlsx, a.api, fb), exists=lambda: os.path.exists(sound.planPath(base)),
+           rules=lambda: [] if sound.cues(base) else ["Kế hoạch nhạc trống."],
+           material=lambda: "### CHƯƠNG\n" + "\n".join(f"- {c['id']}: {c.get('mood')} · {c.get('summary')}" for c in loadF()["chapters"])
+                            + "\n\n### KẾ HOẠCH NHẠC\n" + readText(sound.planPath(base)))
+    G.step("sound", "music", "musicFiles", "Tạo nhạc nền (ElevenLabs Music)",
+           make=lambda fb: sound.makeMusic(base),
+           exists=lambda: bool(sound.cues(base)) and not sound.checkMusic(base),
+           rules=lambda: sound.checkMusic(base), redo=lambda: [os.remove(os.path.join(out, "music", f"{q['id']}.mp3"))
+                                                              for q in sound.cues(base) if os.path.exists(os.path.join(out, "music", f"{q['id']}.mp3"))
+                                                              and os.path.getsize(os.path.join(out, "music", f"{q['id']}.mp3")) < 20000])
+    if getattr(a, "voice", True) is False:
+        B.say("sound", "Bỏ qua giọng đọc (đã tắt).")
+    else:
+        G.step("sound", "voice", "voice", "Đọc thoại và lời dẫn (ElevenLabs)", make=lambda fb: cmdVoice(a),
+               rules=lambda: sound.checkVoice(base))
+    B.set("sound", status="xong")
+
+    # 7. Dựng phim (CapCut)
+    step(7, T, "Phòng Dựng phim: gói dựng và bản nháp CapCut")
+    name = os.path.basename(os.path.abspath(base))
+    G.forget("edit")  # clip/giọng/nhạc có thể đã đổi: luôn dựng lại timeline
+    G.step("edit", "edit", "edit", "Dựng timeline, phụ đề, bản nháp CapCut", make=lambda fb: capcut.writePackage(base, name),
+           rules=lambda: capcut.checkEdit(base, mode), material=lambda: readText(os.path.join(out, "capcut", "edit_plan.md")))
+    B.set("edit", status="xong")
+
+    # 8. Phát hành
+    step(8, T, "Phòng Phát hành: tiêu đề, mô tả, tag, thumbnail")
+    G.step("publish", "publish", "publish", "Gói đăng YouTube", make=lambda fb: publish.makePackage(base, a.api, fb),
+           exists=lambda: os.path.exists(os.path.join(out, "publish", "publish.json")),
+           rules=lambda: publish.checkPackage(base), material=lambda: readText(os.path.join(out, "publish", "youtube.md")))
+    B.set("publish", status="xong")
+
     total = sum(v["usd"] for v in B.data.values())
-    B.say("director", f"XONG cả quy trình. Chi phí ước tính lần chạy này và trước đó: {total:.2f} USD.")
+    B.say("director", f"XONG cả 8 phòng, mọi bước đã qua Phòng Duyệt. Chi phí API ước tính (cộng dồn): {total:.2f} USD.")
     B.set("director", status="xong")
-    print("\n✅ XONG. Video ở output/video/, prompt ở output/flow/, CSV Canva ở output/canva_bulk_create.csv.")
+    print("\n✅ XONG. Clip: output/video/ · Nhạc: output/music/ · Dựng: output/capcut/ (mở CapCut) · Đăng: output/publish/youtube.md")
 
 
 def doImport(folder, data):

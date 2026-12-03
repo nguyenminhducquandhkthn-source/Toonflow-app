@@ -32,7 +32,8 @@ except Exception:
     raise
 
 here = core.here
-codeFiles = ["app.py", "core.py", "film.py", "llm.py", os.path.join("web", "index.html")]
+codeFiles = ["app.py", "core.py", "film.py", "llm.py", "agents.py", "review.py", "flow.py", "sound.py", "capcut.py", "publish.py",
+             os.path.join("web", "index.html")]
 codeStamp = lambda: max(os.path.getmtime(os.path.join(here, f)) for f in codeFiles if os.path.exists(os.path.join(here, f)))
 startStamp = codeStamp()
 configPath = os.path.join(here, "config.json")
@@ -65,18 +66,28 @@ toolSchema = [
         {"key": "VIDIQ_CREDITS_PER_RUN", "label": "Credit tối đa mỗi lần nghiên cứu", "ph": "30"},
         {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống, cách nhau dấu phẩy", "ph": "biblical epic full movie, phim kinh thánh"},
         {"key": "VIDIQ_COMPETITORS", "label": "Kênh đối thủ theo dõi, cách nhau dấu phẩy", "ph": "@kenh1, @kenh2"}]},
-    {"id": "video", "name": "Tạo video tự động (Gemini Omni Flash)", "link": "https://aistudio.google.com/apikey", "fields": [
-        {"key": "VIDEO_MODE", "label": "Tạo video: ch1 = thử chương đầu, all = cả phim, off = tắt", "ph": "ch1"},
-        {"key": "VIDEO_RESOLUTION", "label": "Độ phân giải (360p ≈0,02 / 720p ≈0,07 / 1080p ≈0,10 USD mỗi giây)", "ph": "720p"},
-        {"key": "VIDEO_MAX_USD", "label": "Giới hạn chi mỗi lần chạy (USD)", "ph": "40"},
-        {"key": "VIDEO_PARALLEL", "label": "Số clip tạo cùng lúc", "ph": "3"},
-        {"key": "OMNI_MODEL", "label": "Model", "ph": "gemini-omni-1.2-flash"}]},
-    {"id": "flow", "name": "Google Flow / Veo", "link": "https://labs.google/fx/tools/flow", "fields": [
-        {"key": "FLOW_ACCOUNT", "label": "Tài khoản Google dùng Flow"},
-        {"key": "FLOW_MODEL", "label": "Model video", "ph": "Veo 3.1 - Quality"},
+    {"id": "flow", "name": "Google Flow (Phòng Quay phim AI)", "link": "https://labs.google/fx/tools/flow", "fields": [
+        {"key": "VIDEO_ENGINE", "label": "Tạo clip bằng: flow = Google Flow (tài khoản của bạn) · omni = Gemini Omni Flash qua API (tính USD) · manual = tự làm", "ph": "flow"},
+        {"key": "VIDEO_MODE", "label": "Phạm vi: all = cả phim · ch1 = thử chương đầu · off = tắt", "ph": "all"},
+        {"key": "FLOW_PROFILE", "label": "Hồ sơ Flow đang dùng (mỗi tài khoản Google một tên, vd acc1, acc2). Hết credit thì đăng nhập tên mới.", "ph": "acc1"},
+        {"key": "FLOW_MODEL", "label": "Model: omni-1.2-flash, omni-flash, veo-fast, veo-quality, veo-lite", "ph": "omni-1.2-flash"},
         {"key": "FLOW_ASPECT", "label": "Tỉ lệ khung", "ph": "16:9"},
+        {"key": "VIDEO_RESOLUTION", "label": "Độ phân giải", "ph": "720p"},
         {"key": "FLOW_CLIP_SECONDS", "label": "Độ dài tối đa mỗi clip (giây)", "ph": "8"},
-        {"key": "FLOW_NOTES", "label": "Ghi chú (gói, giới hạn credit, cách đặt tên clip...)", "area": True}]},
+        {"key": "FLOW_ACCOUNT", "label": "Ghi chú tài khoản (email từng hồ sơ, gói, credit)", "area": True}]},
+    {"id": "omni", "name": "Gemini Omni Flash (dự phòng, tính tiền theo giây)", "link": "https://aistudio.google.com/apikey", "fields": [
+        {"key": "VIDEO_MAX_USD", "label": "Giới hạn chi mỗi lần chạy (USD)", "ph": "40"},
+        {"key": "OMNI_MODEL", "label": "Model", "ph": "gemini-omni-1.2-flash"}]},
+    {"id": "review", "name": "Phòng Duyệt", "fields": [
+        {"key": "REVIEW_AI", "label": "Chấm bằng AI sau mỗi bước: on / off (off = chỉ kiểm tra quy tắc)", "ph": "on"},
+        {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10)", "ph": "7"},
+        {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-2.5-flash"}]},
+    {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
+        {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
+        {"key": "MUSIC_UNDER_VOICE_DB", "label": "Nhạc thấp hơn giọng bao nhiêu dB (để trống = theo đối thủ, mặc định -20)", "ph": "-20"}]},
+    {"id": "capcut", "name": "CapCut (Phòng Dựng phim)", "link": "https://www.capcut.com", "fields": [
+        {"key": "CAPCUT_DRAFTS_DIR", "label": "Thư mục nháp CapCut (CapCut › Cài đặt › Vị trí bản nháp)", "ph": "C:/Users/<tên>/AppData/Local/CapCut/User Data/Projects/com.lveditor.draft"},
+        {"key": "CLIP_AUDIO_VOLUME", "label": "Âm lượng tiếng gốc của clip (0–1)", "ph": "0.5"}]},
     {"id": "canva", "name": "Canva", "link": "https://www.canva.com", "fields": [
         {"key": "CANVA_TEMPLATE_URL", "label": "Link mẫu storyboard dùng Bulk Create", "ph": "https://www.canva.com/design/..."},
         {"key": "CANVA_BRAND_KIT", "label": "Brand kit / font / màu"},
@@ -125,6 +136,16 @@ def testTool(tool):
         "gemini": ("https://generativelanguage.googleapis.com/v1beta/models", {"x-goog-api-key": cfg.get("GEMINI_API_KEY", "")}),
         "elevenlabs": ("https://api.elevenlabs.io/v1/voices", {"xi-api-key": cfg.get("ELEVENLABS_API_KEY", "")}),
     }.get(tool)
+    if tool == "flow":
+        applyConfig(cfg)
+        import flow
+        if not flow.gflowCmd():
+            return {"ok": False, "msg": "Chưa cài gflow-cli. Mở cửa sổ lệnh, chạy:\n  pip install gflow-cli\n  playwright install chromium\nrồi bấm “Đăng nhập tài khoản Flow”."}
+        try:
+            c = flow.credits()
+        except flow.NeedLogin:
+            return {"ok": False, "msg": "Phiên Flow đã hết hạn: bấm “Đăng nhập tài khoản Flow”."}
+        return {"ok": c is not None, "msg": f"Hồ sơ {cfg.get('FLOW_PROFILE') or 'mặc định'}: còn {c} credit." if c is not None else "Không đọc được credit: có thể chưa đăng nhập hồ sơ này."}
     if tool == "vidiq":
         if not cfg.get("VIDIQ_API_KEY"):
             return {"ok": False, "msg": "Chưa nhập khóa."}
@@ -191,11 +212,17 @@ def filmStatus(name):
     has = lambda k: bool(ch) and all(c.get(k) for c in ch)
     outputs = [f for f in listDir(out) if os.path.isfile(os.path.join(out, f))]
     audio = listDir(os.path.join(out, "audio"), ".mp3")
-    pipeline = [("research", "Nghiên cứu", os.path.exists(brief)), ("outline", "Dàn ý", any(c.get("outline") for c in ch)),
-                ("script", "Kịch bản", has("script")), ("assets", "Asset Bible", has("assets")),
-                ("breakdown", "Micro-shot", has("breakdown")), ("build", "Xuất prompt", "prompts.csv" in outputs),
-                ("video", "Video", bool(listDir(os.path.join(out, "video"), ".mp4"))),
-                ("voice", "Giọng đọc", bool(audio))]
+    ex = lambda *p: os.path.exists(os.path.join(base, *p))
+    pipeline = [("research", "Nghiên cứu", os.path.exists(brief)), ("writer", "Biên kịch", has("script")),
+                ("art", "Mỹ thuật", has("assets")), ("dop", "Đạo diễn hình ảnh", "prompts.csv" in outputs),
+                ("camera", "Quay phim AI", bool(listDir(os.path.join(out, "video"), ".mp4"))),
+                ("sound", "Âm thanh", ex("output", "music", "LICENSE.md") or bool(audio)),
+                ("edit", "Dựng phim", ex("output", "capcut", "timeline.json")), ("publish", "Phát hành", ex("output", "publish", "publish.json"))]
+    rdir = os.path.join(base, "review")
+    readJson = lambda p, d: json.load(open(p, encoding="utf-8")) if os.path.exists(p) else d
+    rstat = readJson(os.path.join(rdir, "status.json"), {})
+    reviews = dict(passed=sum(1 for v in rstat.values() if v.get("pass")), failed=sum(1 for v in rstat.values() if not v.get("pass")),
+                   items=sorted(({"item": k, **v} for k, v in rstat.items()), key=lambda x: x.get("time", ""), reverse=True)[:40])
     return dict(
         name=name, summary=summary,
         idea=open(idea, encoding="utf-8").read().strip() if os.path.exists(idea) else "",
@@ -207,6 +234,11 @@ def filmStatus(name):
         outputs=outputs,
         audio=audio,
         videos=listDir(os.path.join(out, "video"), ".mp4"),
+        music=listDir(os.path.join(out, "music"), ".mp3"),
+        capcut=listDir(os.path.join(out, "capcut")),
+        publish=listDir(os.path.join(out, "publish")),
+        blocked=readJson(os.path.join(rdir, "blocked.json"), None),
+        reviews=reviews,
     )
 
 
@@ -312,14 +344,43 @@ def startAction(name, body):
         runJob("Kiểm tra quy tắc", lambda: film.cmdCheck(ns(folder=base)))
     elif act == "build":
         runJob("Xuất prompt và file", lambda: film.cmdBuild(ns(folder=base, out=None)))
-    elif act == "video":
-        import video
-        mode = body.get("mode")
-        runJob("Tạo video (Gemini Omni Flash)", lambda: video.makeVideos(os.path.join(base, "output"), mode))
+    elif act == "approve":
+        approve(base)
     elif act == "voice":
         runJob("Đọc thoại ElevenLabs", lambda: film.cmdVoice(ns(folder=base)))
     else:
         raise ValueError(f"Không rõ thao tác {act}")
+
+
+def approve(base):
+    """Bạn bấm “Cho qua”: chấp nhận bước Phòng Duyệt đang chặn, lần chạy sau đi tiếp."""
+    rdir = os.path.join(base, "review")
+    bp, ap = os.path.join(rdir, "blocked.json"), os.path.join(rdir, "approved.json")
+    if not os.path.exists(bp):
+        return
+    item = json.load(open(bp, encoding="utf-8"))["item"]
+    items = json.load(open(ap, encoding="utf-8")) if os.path.exists(ap) else []
+    if item not in items:
+        items.append(item)
+    json.dump(items, open(ap, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    os.remove(bp)
+
+
+def flowLogin(profile):
+    """Mở Chrome để bạn đăng nhập tài khoản Flow vào hồ sơ `profile`, rồi dùng hồ sơ đó."""
+    import flow
+    profile = re.sub(r"[^A-Za-z0-9_-]", "", profile or "") or "acc1"
+    cfg = loadConfig()
+    cfg["FLOW_PROFILE"] = profile
+    json.dump(cfg, open(configPath, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+
+    def work():
+        print(f"Đang mở Chrome: đăng nhập tài khoản Google có Flow cho hồ sơ “{profile}”. Mật khẩu bạn tự nhập trong cửa sổ Chrome.")
+        ok = flow.login(profile)
+        print("Đăng nhập xong." if ok else "Chưa đăng nhập được, thử lại.")
+        c = flow.credits()
+        print(f"Hồ sơ {profile}: còn {c} credit." if c is not None else "Chưa đọc được credit.")
+    runJob(f"Đăng nhập Flow · {profile}", work)
 
 
 def stagePrompt(name, stage, file):
@@ -411,6 +472,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, publicConfig())
         if len(p) == 2 and p[0] == "test":
             return self.send(200, testTool(p[1]))
+        if p == ["flow-login"]:
+            flowLogin(self.body().get("profile"))
+            return self.send(200, {"started": True})
         if p == ["auto-new"]:
             return self.send(200, {"started": True, "name": startNewAuto(self.body())})
         if p == ["version"]:

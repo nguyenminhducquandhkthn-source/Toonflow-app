@@ -447,8 +447,10 @@ def build(xlsxPath, outDir):
     for cid, prompt in flowAll:
         sid = cid if cid in byScene else cid.rsplit("-", 1)[0]
         sh = byScene[sid] if cid == sid else [x for x in byScene[sid] if x["id"] == cid]
+        tags = {x.get(k) for x in sh for k in ("char1", "char2")} | {comp.sceneById.get(sid, {}).get("location")}
         clipList.append(dict(id=cid, scene=sid, chapter=comp.sceneById.get(sid, {}).get("chapter", ""),
-                             seconds=round(sum(x["end"] - x["start"] for x in sh), 2), prompt=prompt))
+                             seconds=round(sum(x["end"] - x["start"] for x in sh), 2), prompt=prompt,
+                             shots=[x["id"] for x in sh], tags=sorted(t for t in tags if t and t in film["assets"])))
     json.dump(clipList, open(os.path.join(outDir, "clips.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     with open(os.path.join(outDir, "video_prompts.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(p for _, p in flowAll) + "\n")
