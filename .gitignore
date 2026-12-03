@@ -31,3 +31,6 @@ Thumbs.db
 *.keychain-db
 .tmp/
 .claude
+# filmPipeline
+tools/filmPipeline/phim/
+tools/filmPipeline/__pycache__/

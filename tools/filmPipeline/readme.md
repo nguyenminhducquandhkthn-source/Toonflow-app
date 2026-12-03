@@ -1,0 +1,49 @@
+# filmPipeline: hệ thống tự động làm phim AI
+
+Công cụ dòng lệnh Python, dùng lại cho mọi phim (60–150 phút): **ý tưởng → kịch bản → Asset Bible → micro-shot → prompt hàng loạt cho Veo/Flow + storyboard Canva + thoại ElevenLabs**.
+`film.xlsx` (mở bằng Google Sheets hoặc Excel) là nơi lưu và chỉnh dữ liệu; script chỉ đọc, ghi và xuất file.
+
+Cần Python 3.8+ và `pip install openpyxl`. Không cần SDK của Claude/Gemini.
+
+## Quy trình một phim
+
+```bash
+cd tools/filmPipeline
+python film.py new phim/TenPhim                 # tạo phim/TenPhim/{film.xlsx, kichBan/, aiOutput/}
+```
+
+1. **Kịch bản**: viết dàn ý chương vào `dan_y_CH01.md`, chạy `python film.py prompt script phim/TenPhim dan_y_CH01.md`, dán file prompt vào Claude/Gemini, lưu kịch bản trả về thành `phim/TenPhim/kichBan/CH01.md`. Mỗi chương một file, định dạng giống `data/sampleScriptCh03.md`.
+2. **Asset Bible**: `python film.py prompt assets phim/TenPhim phim/TenPhim/kichBan/CH01.md` → dán vào AI → lưu JSON trả về → `python film.py import phim/TenPhim <file.json>`. Xem lại tab ASSET_BIBLE, sửa anchor, thêm `voice_id` ElevenLabs và link ảnh tham chiếu.
+3. **Bóc micro-shot**: `python film.py prompt breakdown ...` → dán vào AI → lưu JSON → `import`. Lệnh import tự kiểm tra quy tắc.
+4. **Chỉnh tay** trong `film.xlsx` nếu cần (đổi mã góc máy, thời lượng…), rồi `python film.py check phim/TenPhim`.
+5. **Xuất**: `python film.py build phim/TenPhim` → thư mục `output/`.
+
+Có khóa API thì bỏ qua bước dán tay:
+
+```bash
+export ANTHROPIC_API_KEY=...     # hoặc GEMINI_API_KEY (tùy chọn CLAUDE_MODEL / GEMINI_MODEL)
+python film.py ai breakdown phim/TenPhim phim/TenPhim/kichBan/CH01.md --api claude
+python film.py auto phim/TenPhim --api claude    # mọi chương trong kichBan/: assets → breakdown → build
+```
+
+## Đầu ra (`output/`)
+
+| File | Dùng để |
+|---|---|
+| `flow/Cxx.txt` | Mỗi cảnh một file. Cảnh **Gộp**: 1 prompt video 8s có mốc `[00:00-00:02]` + ảnh keyframe. Cảnh **Tách**: prompt ẢNH + VIDEO cho từng micro-shot. Dán theo thứ tự vào Flow. |
+| `video_prompts.txt`, `image_prompts.txt` | Tất cả prompt, cách nhau một dòng trống, để dán hàng loạt. |
+| `prompts.csv`, `shots.json` | Bảng tổng theo schema micro-shot của style guide, có `film_time` trên toàn phim. |
+| `canva_bulk_create.csv` | Canva → Bulk Create → tải CSV lên để làm storyboard. |
+| `voice_lines.csv` | Thoại và lời dẫn theo thứ tự thời gian, kèm voice_id và tên file. `python film.py voice phim/TenPhim` (cần `ELEVENLABS_API_KEY`) đọc thành `output/audio/*.mp3`. |
+| `report.md` | Số cảnh, shot, clip cần tạo, tổng thời lượng, lỗi và cảnh báo. |
+
+## Quy tắc tự kiểm tra
+
+Lỗi: mã không có trong thư viện, tag chưa có trong ASSET_BIBLE, shot > 8s, cảnh Gộp > 8s, thoại thiếu người nói.
+Cảnh báo: hai shot liền cùng cỡ cảnh + góc máy, cảnh < 3 cỡ cảnh, một chuyển động lặp > 3 shot, hở/chồng thời gian, chương thiếu góc lạ, bối cảnh thiếu anchor.
+
+## Tùy biến
+
+- `data/cinemaLibrary.md`: thư viện mã góc máy, ánh sáng, chuyển động. Thêm dòng mới là script dùng được ngay; chạy `python buildTemplate.py data/pipelineTemplate.xlsx` để cập nhật danh sách chọn trong Sheet.
+- Tab STYLE trong `film.xlsx`: hậu tố prompt ảnh/video, negative, câu mở prompt gộp, đổi theo từng phim.
+- `stagePrompts/*.md`: system prompt cho từng bước AI.
