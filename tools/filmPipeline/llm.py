@@ -9,6 +9,15 @@ def post(url, headers, body, timeout=900):
 
 
 VIDIQ_MCP = "https://mcp.vidiq.com/mcp"
+onUsage = None  # hàm (api, token_vào, token_ra) để cộng chi phí cho agent đang làm
+
+
+def usage(api, tokIn, tokOut):
+    if onUsage:
+        try:
+            onUsage(api, tokIn or 0, tokOut or 0)
+        except Exception:
+            pass
 
 
 def mcpServers():
@@ -60,6 +69,8 @@ def callClaude(system, user, search=False, mcp=None):
     content = []
     for _ in range(6):  # công cụ phía máy chủ có thể trả pause_turn: gửi lại để Claude làm tiếp
         res = post("https://api.anthropic.com/v1/messages", headers, body)
+        u = res.get("usage", {})
+        usage("claude", u.get("input_tokens"), u.get("output_tokens"))
         content += res["content"]
         for b in res["content"]:
             if b.get("type") == "mcp_tool_use":
@@ -85,6 +96,8 @@ def callGemini(system, user, search=False):
     if search:
         body["tools"] = [{"google_search": {}}]
     res = post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+    u = res.get("usageMetadata", {})
+    usage("gemini", u.get("promptTokenCount"), (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0))
     cand = res["candidates"][0]
     if cand.get("finishReason") == "MAX_TOKENS":
         print("Cảnh báo: câu trả lời của Gemini bị cắt vì quá dài.")

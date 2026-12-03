@@ -270,7 +270,16 @@ def startNewAuto(body):
 
     def work():
         base = filmPath(job["film"])
-        r = film.cmdAiResearch(ns(folder=base, api=api, idea=idea))
+        import agents
+        B = agents.Board(base)
+        B.start()
+        B.set("research", status="đang làm", task="Nghiên cứu kênh, đối thủ, từ khóa, chọn chủ đề")
+        llm.onUsage = agents.usageHook(B)
+        try:
+            r = film.cmdAiResearch(ns(folder=base, api=api, idea=idea))
+        finally:
+            llm.onUsage = None
+        B.set("research", status="xong")
         topic = slugName(r.get("topic"))
         if topic and topic != job["film"]:
             name = freeName(topic)
@@ -412,6 +421,13 @@ class Handler(BaseHTTPRequestHandler):
             name = p[1]
             if len(p) == 2:
                 return self.send(200, filmStatus(name))
+            if p[2] == "agents":
+                import agents
+                try:
+                    data = json.load(open(os.path.join(filmPath(name), "agents.json"), encoding="utf-8"))
+                except Exception:
+                    data = {}
+                return self.send(200, {"meta": [dict(key=k, emoji=e, name=n, role=r) for k, e, n, r in agents.AGENTS], "state": data})
             if p[2] == "run":
                 startAction(name, self.body())
                 return self.send(200, {"started": True})

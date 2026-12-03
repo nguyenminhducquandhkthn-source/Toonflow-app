@@ -49,6 +49,13 @@ dialog::backdrop{background:#0007}
 .pipe{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}.pipe span{display:flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:13px;color:var(--mute)}
 .pipe span.done{color:var(--ink);border-color:var(--ok)}.pipe span.now{color:var(--ink);border-color:var(--acc);box-shadow:0 0 8px var(--acc)}
 label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
+.team{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-top:10px}
+.agent{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg)}
+.agent.work{border-color:var(--acc);box-shadow:0 0 10px var(--acc)}.agent.ok{border-color:var(--ok)}.agent.err{border-color:var(--bad)}
+.agent h4{margin:0;font-size:14px;display:flex;justify-content:space-between;gap:6px}.agent .st{font-size:12px;color:var(--mute);font-weight:400}
+.agent .task{font-size:13px;margin:4px 0;min-height:18px}.agent .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden}
+.agent .bar i{display:block;height:100%;background:var(--acc)}.agent .meta{font-size:12px;color:var(--mute);margin-top:4px}
+.agent details{font-size:12px;margin-top:4px}.agent details pre{max-height:160px;font-size:11px}
 </style>
 </head>
 <body>
@@ -89,6 +96,22 @@ async function checkVersion() {
   } catch {}
 }
 setInterval(checkVersion, 60000); checkVersion();
+async function loadTeam() {
+  const el = $('#team'); if (!el || !cur) return;
+  try {
+    const t = await api(`film/${encodeURIComponent(cur)}/agents`);
+    const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.k));
+    el.innerHTML = t.meta.map(m => {
+      const s = t.state[m.key] || {status: 'chờ', log: []};
+      const cls = s.status === 'đang làm' ? 'work' : s.status === 'xong' ? 'ok' : s.status === 'lỗi' ? 'err' : '';
+      const pct = s.total ? Math.round(100 * s.done / s.total) : (s.status === 'xong' ? 100 : 0);
+      return `<div class="agent ${cls}" title="${esc(m.role)}"><h4><span>${m.emoji} ${esc(m.name)}</span><span class="st">${esc(s.status)}</span></h4>
+        <div class="task">${esc(s.task || m.role)}</div><div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="meta">${s.total ? `${s.done}/${s.total} · ` : ''}~${(s.usd || 0).toFixed(2)} USD${s.redo ? ` · làm lại ${s.redo} lần` : ''}</div>
+        ${(s.log || []).length ? `<details data-k="${m.key}" ${open.has(m.key) ? 'open' : ''}><summary>Nhật ký</summary><pre>${esc(s.log.slice(-12).join('\n'))}</pre></details>` : ''}</div>`;
+    }).join('');
+  } catch {}
+}
 async function loadFilms(select) {
   const films = await api('films');
   $('#film').innerHTML = films.map(f => `<option>${esc(f)}</option>`).join('') || '<option value="">(chưa có phim)</option>';
@@ -116,6 +139,7 @@ async function render() {
     <div class="stats">${stat(s.chapters,'chương')}${stat(s.assets,'asset')}${stat(s.scenes,'cảnh')}${stat(s.shots,'micro-shot')}${stat(mins,'phút đã bóc')}</div>
     <div class="pipe" id="pipe">${(st.pipeline || []).map((p, i) => `<span data-k="${p.key}" class="${p.done ? 'done' : ''}"><i class="dot ${p.done ? 'on' : ''}"></i>${i + 1}. ${p.label}</span>`).join('')}</div>
     ${s.error ? `<p class="bad">${esc(s.error)}</p>` : ''}
+    <h3 style="font-size:15px;margin:14px 0 0">Đội AI agent</h3><div class="team" id="team"></div>
     <p class="row" style="margin-top:10px"><a href="${fileUrl('film.xlsx', 1)}"><button>⬇ film.xlsx</button></a><span class="muted">Mở bằng Google Sheets/Excel để chỉnh tay, lưu đè rồi bấm Xuất lại.</span></p>
   </div>
 
@@ -170,6 +194,7 @@ async function render() {
     <span class="muted">${st.audio.length} file mp3</span></div>
     ${st.audio.length ? `<details><summary>Nghe thử</summary>${st.audio.map(a => `<div class="row"><span style="min-width:260px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/audio/'+a)}"></audio></div>`).join('')}</details>` : ''}
   </div>`;
+  loadTeam();
 }
 
 function aiButtons(stage, file, disabled) {
@@ -263,6 +288,7 @@ async function poll() {
     const pre = $('#logText'); pre.textContent = j.log; pre.scrollTop = pre.scrollHeight;
     $('#autoBtn').disabled = j.running;
     markStep(j.running ? j.log : '');
+    loadTeam();
     if (j.film && j.film !== cur && j.running === false) { await loadFilms(j.film); }
     if (!j.running) break;
     await new Promise(r => setTimeout(r, 1500));

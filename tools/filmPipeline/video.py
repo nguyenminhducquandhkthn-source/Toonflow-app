@@ -33,13 +33,16 @@ def generate(prompt, seconds, resolution, aspect):
     raise RuntimeError("Không thấy video trong kết quả: " + json.dumps(res, ensure_ascii=False)[:300])
 
 
-def makeVideos(outDir, mode=None):
-    """mode: 'ch1' = chỉ chương đầu tiên (thử), 'all' = cả phim, '' = tắt."""
+def makeVideos(outDir, mode=None, progress=None, only=None):
+    """mode: 'ch1' = chỉ chương đầu tiên (thử), 'all' = cả phim, '' = tắt. only: danh sách mã clip cần tạo lại.
+    Trả về dict(spent, made, left, fails)."""
     mode = env("VIDEO_MODE", "ch1") if mode is None else mode
     if mode in ("", "off", "tat"):
-        return print("Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
+        print("Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
+        return dict(spent=0, made=0, left=0, fails=[])
     if not env("GEMINI_API_KEY"):
-        return print("Bỏ qua: cần khóa Gemini trong 🧰 Công cụ để tạo video.")
+        print("Bỏ qua: cần khóa Gemini trong 🧰 Công cụ để tạo video.")
+        return dict(spent=0, made=0, left=0, fails=[])
     clips = json.load(open(os.path.join(outDir, "clips.json"), encoding="utf-8"))
     if mode == "ch1":
         first = next((c["chapter"] for c in clips if c["chapter"]), "")
@@ -50,10 +53,12 @@ def makeVideos(outDir, mode=None):
     vdir = os.path.join(outDir, "video")
     os.makedirs(vdir, exist_ok=True)
     todo = [c for c in clips if not os.path.exists(os.path.join(vdir, c["id"] + ".mp4"))]
+    if only:
+        todo = [c for c in todo if c["id"] in only]
     est = sum(max(3, c["seconds"]) for c in todo) * price
     budget = float(env("VIDEO_MAX_USD", "40") or 40)
     print(f"{len(todo)} clip cần tạo ({len(clips) - len(todo)} đã có), ước tính {est:.2f} USD ở {res}. Giới hạn mỗi lần chạy: {budget:.0f} USD.")
-    spent, lock, fails = [0.0], threading.Lock(), []
+    spent, lock, fails, made = [0.0], threading.Lock(), [], []
 
     def one(c):
         cost = max(3, c["seconds"]) * price
@@ -65,6 +70,9 @@ def makeVideos(outDir, mode=None):
             data = generate(c["prompt"], c["seconds"], res, aspect)
             open(os.path.join(vdir, c["id"] + ".mp4"), "wb").write(data)
             print(f"   ✓ {c['id']} ({c['seconds']:g}s)", flush=True)
+            made.append(c["id"])
+            if progress:
+                progress(len(made), len(todo))
         except urllib.error.HTTPError as e:
             fails.append(c["id"])
             print(f"   ✘ {c['id']}: lỗi {e.code} {e.read().decode(errors='ignore')[:200]}", flush=True)
@@ -77,3 +85,4 @@ def makeVideos(outDir, mode=None):
     left = len([c for c in clips if not os.path.exists(os.path.join(vdir, c["id"] + ".mp4"))])
     print(f"Đã dùng khoảng {spent[0]:.2f} USD. Video ở output/video/. Còn {left} clip chưa có"
           + (" (chạm giới hạn USD, bấm Chạy hết lại để làm tiếp)" if left and not fails else "") + ".")
+    return dict(spent=spent[0], made=len(made), left=left, fails=fails)
