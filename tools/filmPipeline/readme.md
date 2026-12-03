@@ -1,6 +1,6 @@
 # filmPipeline: hệ thống tự động làm phim AI
 
-Công cụ dòng lệnh Python, dùng lại cho mọi phim (60–150 phút): **ý tưởng → kịch bản → Asset Bible → micro-shot → prompt hàng loạt cho Veo/Flow + storyboard Canva + thoại ElevenLabs**.
+Công cụ dòng lệnh Python, dùng lại cho mọi phim (60–150 phút): **nghiên cứu vidIQ → dàn ý cả phim → kịch bản → Asset Bible → micro-shot → prompt hàng loạt cho Veo/Flow + storyboard Canva + thoại ElevenLabs**.
 `film.xlsx` (mở bằng Google Sheets hoặc Excel) là nơi lưu và chỉnh dữ liệu; script chỉ đọc, ghi và xuất file.
 
 Cần Python 3.8+ và `pip install openpyxl`. Không cần SDK của Claude/Gemini.
@@ -12,7 +12,9 @@ cd tools/filmPipeline
 python film.py new phim/TenPhim                 # tạo phim/TenPhim/{film.xlsx, kichBan/, aiOutput/}
 ```
 
-1. **Kịch bản**: viết dàn ý chương vào `dan_y_CH01.md`, chạy `python film.py prompt script phim/TenPhim dan_y_CH01.md`, dán file prompt vào Claude/Gemini, lưu kịch bản trả về thành `phim/TenPhim/kichBan/CH01.md`. Mỗi chương một file, định dạng giống `data/sampleScriptCh03.md`.
+0. **Nghiên cứu vidIQ** (Claude chạy, vì vidIQ chỉ có qua connector): nhờ Claude "chạy khâu nghiên cứu theo `stagePrompts/research.md`". Claude kiểm tra kênh, tìm video đối thủ đang nổi, từ khóa, chấm điểm 3–5 chủ đề, sinh tiêu đề, rồi lưu `research/<ngày>.json`. Sau đó `python film.py research phim/TenPhim research/<ngày>.json` nạp vào tab KEYWORD và tạo `research/brief.md`. Ví dụ thật: `data/research/sample_2026-12-03.json`.
+0b. **Dàn ý cả phim**: `python film.py prompt outline phim/TenPhim phim/TenPhim/research/brief.md` → dán vào AI → `import` JSON trả về. Lệnh này ghi các chương vào tab DAN_Y, nhân vật vào ASSET_BIBLE và tạo `kichBan/dan_y_CH01.md`, `dan_y_CH02.md`…
+1. **Kịch bản**: chạy `python film.py prompt script phim/TenPhim phim/TenPhim/kichBan/dan_y_CH01.md`, dán file prompt vào Claude/Gemini, lưu kịch bản trả về thành `phim/TenPhim/kichBan/CH01.md`. Mỗi chương một file, định dạng giống `data/sampleScriptCh03.md`.
 2. **Asset Bible**: `python film.py prompt assets phim/TenPhim phim/TenPhim/kichBan/CH01.md` → dán vào AI → lưu JSON trả về → `python film.py import phim/TenPhim <file.json>`. Xem lại tab ASSET_BIBLE, sửa anchor, thêm `voice_id` ElevenLabs và link ảnh tham chiếu.
 3. **Bóc micro-shot**: `python film.py prompt breakdown ...` → dán vào AI → lưu JSON → `import`. Lệnh import tự kiểm tra quy tắc.
 4. **Chỉnh tay** trong `film.xlsx` nếu cần (đổi mã góc máy, thời lượng…), rồi `python film.py check phim/TenPhim`.
@@ -23,7 +25,7 @@ Có khóa API thì bỏ qua bước dán tay:
 ```bash
 export ANTHROPIC_API_KEY=...     # hoặc GEMINI_API_KEY (tùy chọn CLAUDE_MODEL / GEMINI_MODEL)
 python film.py ai breakdown phim/TenPhim phim/TenPhim/kichBan/CH01.md --api claude
-python film.py auto phim/TenPhim --api claude    # mọi chương trong kichBan/: assets → breakdown → build
+python film.py auto phim/TenPhim --api claude    # research/brief.md → dàn ý → kịch bản từng chương → assets → breakdown → build
 ```
 
 ## Đầu ra (`output/`)

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Hệ thống tự động làm phim AI: ý tưởng → kịch bản → Asset Bible → micro-shot → prompt hàng loạt.
+"""Hệ thống tự động làm phim AI: vidIQ → dàn ý → kịch bản → Asset Bible → micro-shot → prompt hàng loạt.
 
   python film.py new  phim/TenPhim                        tạo thư mục phim + film.xlsx trống
+  python film.py research phim/TenPhim research.json      nạp kết quả vidIQ (Claude chạy theo stagePrompts/research.md)
+  python film.py prompt outline    phim/TenPhim phim/TenPhim/research/brief.md   dàn ý cả phim, chia chương
   python film.py prompt script     phim/TenPhim dan_y.md  gói prompt viết kịch bản (dán vào Claude/Gemini)
   python film.py prompt assets     phim/TenPhim kichBan/CH01.md
   python film.py prompt breakdown  phim/TenPhim kichBan/CH01.md
@@ -55,7 +57,8 @@ def buildStage(stage, folder, srcFile):
     if stage == "breakdown":
         chapters = "\n".join(f"- {c['id']}: {c['title']} ({c['part']})" for c in film["chapters"]) or "(chưa có)"
         parts += [f"## CHƯƠNG\n{chapters}", f"## THƯ VIỆN MÃ (chỉ dùng các mã này)\n{libraryContext(core.loadLibrary())}"]
-    label = {"script": "DÀN Ý / Ý TƯỞNG", "assets": "KỊCH BẢN", "breakdown": "KỊCH BẢN CHƯƠNG CẦN BÓC"}[stage]
+    label = {"outline": "BẢN TÓM TẮT NGHIÊN CỨU vidIQ", "script": "DÀN Ý / Ý TƯỞNG", "assets": "KỊCH BẢN",
+             "breakdown": "KỊCH BẢN CHƯƠNG CẦN BÓC"}[stage]
     parts.append(f"## {label}\n{src}")
     return system, "\n\n".join(parts)
 
@@ -76,7 +79,7 @@ def cmdAi(a):
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = folderOf(a.folder)
     if a.stage == "script":
-        out = os.path.join(base, "kichBan", f"{name}_kichban.md")
+        out = os.path.join(base, "kichBan", f"{name[6:] if name.startswith('dan_y_') else name + '_kichban'}.md")
         open(out, "w", encoding="utf-8").write(text)
         return print(f"Đã lưu kịch bản: {out}. Đọc, sửa, rồi chạy bước assets.")
     out = os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
@@ -86,10 +89,26 @@ def cmdAi(a):
     doImport(a.folder, data)
 
 
+def cmdResearch(a):
+    data = llm.extractJson(open(a.json, encoding="utf-8").read())
+    r = core.importResearch(xlsxOf(a.folder), data)
+    print(f"Đã nạp {r['keywords']} từ khóa, {r['titles']} tiêu đề vào tab KEYWORD. Chủ đề chọn: {r['topic']}")
+    print(f"Bước tiếp: python film.py prompt outline {a.folder} {r['brief']}  (hoặc: ai outline ... --api claude)")
+
+
 def cmdAuto(a):
     """Chạy hết: mọi kịch bản trong kichBan/ → Asset Bible → bóc micro-shot → build."""
     base = folderOf(a.folder)
-    files = sorted(f for f in os.listdir(os.path.join(base, "kichBan")) if f.endswith(".md") and not f.startswith("_"))
+    kb = os.path.join(base, "kichBan")
+    brief = os.path.join(base, "research", "brief.md")
+    if os.path.exists(brief) and not any(f.startswith("dan_y_") for f in os.listdir(kb)):
+        print(f"== Lập dàn ý cả phim từ nghiên cứu vidIQ ({a.api})")
+        cmdAi(argparse.Namespace(stage="outline", folder=a.folder, file=brief, api=a.api))
+    for f in sorted(os.listdir(kb)):
+        if f.startswith("dan_y_") and not os.path.exists(os.path.join(kb, f[6:])):
+            print(f"== {f}: viết kịch bản ({a.api})")
+            cmdAi(argparse.Namespace(stage="script", folder=a.folder, file=os.path.join(kb, f), api=a.api))
+    files = sorted(f for f in os.listdir(kb) if f.endswith(".md") and not f.startswith(("_", "dan_y_")))
     if not files:
         sys.exit("Chưa có kịch bản trong kichBan/ (file bắt đầu bằng _ bị bỏ qua).")
     for f in files:
@@ -105,6 +124,9 @@ def cmdAuto(a):
 
 def doImport(folder, data):
     counts = core.importAiJson(xlsxOf(folder), data)
+    if data.get("chapters") and data.get("film"):
+        for p in core.writeChapterOutlines(folderOf(folder), data):
+            print("Dàn ý chương:", p)
     print("Đã nhập vào film.xlsx:", counts)
     if data.get("missingAssets"):
         print("AI báo thiếu asset, thêm vào ASSET_BIBLE:", data["missingAssets"])
@@ -157,12 +179,13 @@ def main():
     x = sp.add_parser("new"); x.add_argument("folder")
     x.set_defaults(fn=lambda a: print("Đã tạo", core.newFilm(a.folder)))
     for name, fn in [("prompt", cmdPrompt), ("ai", cmdAi)]:
-        x = sp.add_parser(name); x.add_argument("stage", choices=["script", "assets", "breakdown"])
+        x = sp.add_parser(name); x.add_argument("stage", choices=["outline", "script", "assets", "breakdown"])
         x.add_argument("folder"); x.add_argument("file"); x.set_defaults(fn=fn)
         if name == "ai":
             x.add_argument("--api", choices=["claude", "gemini"], default="claude")
     x = sp.add_parser("auto"); x.add_argument("folder"); x.add_argument("--api", choices=["claude", "gemini"], default="claude")
     x.add_argument("--redo", action="store_true"); x.set_defaults(fn=cmdAuto)
+    x = sp.add_parser("research"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdResearch)
     x = sp.add_parser("import"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdImport)
     x = sp.add_parser("check"); x.add_argument("folder"); x.set_defaults(fn=cmdCheck)
     x = sp.add_parser("build"); x.add_argument("folder"); x.add_argument("--out"); x.set_defaults(fn=cmdBuild)

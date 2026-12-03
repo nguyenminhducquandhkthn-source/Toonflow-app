@@ -133,14 +133,15 @@ def importAiJson(xlsxPath, data):
             if r is None:
                 r, nextRow = nextRow, nextRow + 1
             for i, f in enumerate(fields):
-                if f in it:
+                if f and f in it:
                     ws.cell(r, firstCol + i, it[f] if it[f] != "" else None)
         return len(items)
 
-    if data.get("assets"):
-        counts["assets"] = upsert(wb["ASSET_BIBLE"], assetFields, data["assets"], key="tag")
+    assets = data.get("assets") or [{k: c[k] for k in ("tag", "type", "name", "note") if k in c} for c in data.get("cast", [])]
+    if assets:
+        counts["assets"] = upsert(wb["ASSET_BIBLE"], assetFields, assets, key="tag")
     if data.get("chapters"):
-        fields = ["id", "part", "title", "summary", "startMin", "endMin"]
+        fields = ["id", "part", "title", "summary", "startMin", "endMin", None, "mood", "oddAngle"]
         counts["chapters"] = upsert(wb["DAN_Y"], fields, data["chapters"])
     if data.get("scenes"):
         counts["scenes"] = upsert(wb["CANH"], sceneFields, data["scenes"])
@@ -171,6 +172,70 @@ def importAiJson(xlsxPath, data):
         counts["shots"] = len(data["shots"])
     wb.save(xlsxPath)
     return counts
+
+
+def importResearch(xlsxPath, data):
+    """Kết quả nghiên cứu vidIQ → tab KEYWORD + research/brief.md cho bước lập dàn ý."""
+    wb = load_workbook(xlsxPath)
+    ws = wb["KEYWORD"]
+    for row in ws.iter_rows(min_row=2, max_col=8):
+        for c in row:
+            c.value = None
+    kws = sorted(data.get("keywords", []), key=lambda k: -(k.get("overall") or 0))
+    titles = data.get("titles", [])
+    topics = {t["id"]: t for t in data.get("topics", [])}
+    chosen = topics.get(data.get("chosen")) or next(iter(topics.values()), {})
+    for i in range(max(len(kws), len(titles))):
+        k = kws[i] if i < len(kws) else {}
+        t = titles[i] if i < len(titles) else {}
+        note = []
+        if k.get("growthPct") is not None:
+            note.append(f"tăng {k['growthPct']:+g}%")
+        if k.get("markets"):
+            note.append(k["markets"])
+        if k.get("keyword") in chosen.get("keywords", []):
+            note.append("dùng cho chủ đề đã chọn")
+        vals = [k.get("keyword"), k.get("monthlySearch"), k.get("competition"), k.get("overall"),
+                t.get("title"), f"điểm vidIQ {t['score']}" if t else None, "x" if i == 0 and t else None, "; ".join(note) or None]
+        for c, v in enumerate(vals, 1):
+            ws.cell(i + 2, c, v)
+    wb.save(xlsxPath)
+
+    folder = os.path.join(os.path.dirname(xlsxPath), "research")
+    os.makedirs(folder, exist_ok=True)
+    byId = {o["videoId"]: o for o in data.get("outliers", [])}
+    lines = [f"# Bản tóm tắt nghiên cứu vidIQ ({data.get('date', '')})", "",
+             f"Ngôn ngữ kênh: {data.get('language', '')}. Ghi chú kênh: {data.get('channel', {}).get('notes', '')}", "",
+             "## CHỦ ĐỀ ĐÃ CHỌN", f"- {chosen.get('topic', '')} (điểm {chosen.get('score', '')}, mục tiêu {chosen.get('targetMinutes', 90)} phút)",
+             f"- Góc kể: {chosen.get('angle', '')}", f"- Vì sao: {chosen.get('why', '')}",
+             f"- Từ khóa: {', '.join(chosen.get('keywords', []))}", "", "## TIÊU ĐỀ ĐỀ XUẤT (dòng đầu là tiêu đề chọn)"]
+    lines += [f"- {t['title']} (điểm {t.get('score', '')})" for t in titles]
+    lines += ["", "## VIDEO ĐỐI THỦ ĐANG NỔI (tránh kể giống hệt)"]
+    lines += [f"- {o['title']} · {o.get('channel', '')} · {o.get('views', 0):,} view · {o.get('breakout', '')}x · {o.get('duration', '')}"
+              for o in [byId[v] for v in chosen.get("evidence", []) if v in byId] or data.get("outliers", [])[:5]]
+    lines += ["", "## CHỦ ĐỀ DỰ PHÒNG"] + [f"- {t['id']}: {t['topic']} (điểm {t.get('score', '')})" for t in topics.values() if t is not chosen]
+    brief = os.path.join(folder, "brief.md")
+    open(brief, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return dict(keywords=len(kws), titles=len(titles), topic=chosen.get("topic", ""), brief=brief)
+
+
+def writeChapterOutlines(folder, data):
+    """Từ JSON dàn ý cả phim, tạo kichBan/dan_y_CHxx.md cho từng chương (đầu vào của bước viết kịch bản)."""
+    film = data.get("film", {})
+    cast = "\n".join(f"- `{c['tag']}`: {c.get('name', '')} – {c.get('note', '')}" for c in data.get("cast", []))
+    allCh = "\n".join(f"- {c['id']} ({c.get('part', '')}, phút {c.get('startMin')}–{c.get('endMin')}): {c.get('title', '')}" for c in data.get("chapters", []))
+    out = []
+    for c in data.get("chapters", []):
+        path = os.path.join(folder, "kichBan", f"dan_y_{c['id']}.md")
+        dur = (c.get("endMin") or 0) - (c.get("startMin") or 0)
+        txt = (f"# DÀN Ý {c['id']}: {c.get('title', '')}\n\nPhim: {film.get('title', '')}\nLogline: {film.get('logline', '')}\n"
+               f"Góc kể: {film.get('angle', '')}\n\n## Chương này\n- Phần: {c.get('part', '')}\n- Thời lượng: khoảng {dur:g} phút "
+               f"(phút {c.get('startMin')}–{c.get('endMin')})\n- Cảm xúc: {c.get('mood', '')}\n- Góc lạ bắt buộc: {c.get('oddAngle', '')}\n\n"
+               f"{c.get('summary', '')}\n\nKhoảnh khắc hình ảnh mạnh:\n" + "\n".join(f"- {m}" for m in c.get("keyMoments", []))
+               + f"\n\n## Nhân vật, bối cảnh (ANCHOR_TAG)\n{cast}\n\n## Mạch cả phim\n{allCh}\n")
+        open(path, "w", encoding="utf-8").write(txt)
+        out.append(path)
+    return out
 
 
 # ---------- ghép prompt ----------
