@@ -47,7 +47,7 @@ dialog::backdrop{background:#0007}
   <label class="muted">AI:</label>
   <select id="api"><option value="claude">Claude</option><option value="gemini">Gemini</option></select>
   <button class="p" id="autoBtn" onclick="run({action:'auto'})">▶ Chạy hết tự động</button>
-  <button onclick="openSettings()">⚙ Cài đặt</button>
+  <button onclick="openSettings()">🧰 Công cụ</button>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
 
@@ -61,7 +61,7 @@ dialog::backdrop{background:#0007}
 
 <script>
 const $ = s => document.querySelector(s), app = $('#app'), dlg = $('#dlg'), logBox = $('#log');
-let cur = null, st = null, polling = false;
+let cur = null, st = null, polling = false, cfg = null;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(path, body) {
   const r = await fetch('/api/' + path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
@@ -101,6 +101,7 @@ async function render() {
 
   <div class="card"><h2><span class="n">1</span>Nghiên cứu kênh & chủ đề (vidIQ)</h2>
     <p class="sub">vidIQ chỉ dùng được qua Claude có connector vidIQ. Copy hướng dẫn, dán vào Claude (claude.ai hoặc Claude Code), rồi dán JSON Claude trả về vào đây.</p>
+    <p class="sub">${cfg && cfg.values.YOUTUBE_HANDLE ? `Kênh: <b>${esc(cfg.values.YOUTUBE_HANDLE)}</b>` : '<span class="bad">Chưa có handle kênh.</span>'} · <a href="#" onclick="openSettings('youtube');return false">sửa thông tin kênh / vidIQ</a></p>
     <div class="row"><button onclick="showPrompt('research')">📋 Copy hướng dẫn cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
     ${st.research ? `<details style="margin-top:8px"><summary>Bản tóm tắt nghiên cứu</summary><pre>${esc(st.research)}</pre></details>` : '<p class="muted">Chưa có nghiên cứu.</p>'}
   </div>
@@ -128,12 +129,13 @@ async function render() {
     <p class="sub">Kiểm tra quy tắc chống lặp, rồi xuất prompt Flow/Veo, CSV Canva Bulk Create và danh sách thoại ElevenLabs.</p>
     <div class="row"><button onclick="run({action:'check'})">✔ Kiểm tra</button><button class="p" onclick="run({action:'build'})">⚙ Xuất</button>
       ${st.outputs.map(f => `<a href="${fileUrl('output/'+f, 1)}"><button>⬇ ${esc(f)}</button></a>`).join('')}</div>
+    ${cfg && cfg.values.CANVA_TEMPLATE_URL ? `<p class="row"><a href="${esc(cfg.values.CANVA_TEMPLATE_URL)}" target="_blank"><button>🎨 Mở mẫu Canva</button></a><span class="muted">Bulk Create → tải canva_bulk_create.csv lên.</span></p>` : `<p class="muted">Thêm link mẫu Canva trong <a href="#" onclick="openSettings('canva');return false">🧰 Công cụ</a> để mở nhanh.</p>`}
     ${st.report ? `<details style="margin-top:8px"><summary>Báo cáo</summary><pre>${esc(st.report)}</pre></details>` : ''}
     ${st.flow.length ? `<h3 style="font-size:15px;margin:14px 0 6px">Prompt Flow theo cảnh</h3><div class="row tabs">${st.flow.map(f => `<button onclick="showScene('${f}', this)">${esc(f.replace('.txt',''))}</button>`).join('')}</div><div id="scene"></div>` : ''}
   </div>
 
   <div class="card"><h2><span class="n">5</span>Giọng đọc (ElevenLabs)</h2>
-    <p class="sub">Đọc thoại và lời dẫn thành file mp3, đặt tên theo thứ tự thời gian. Cần khóa ElevenLabs trong Cài đặt và voice_id trong tab ASSET_BIBLE (hoặc VOICE_NARRATOR trong tab STYLE).</p>
+    <p class="sub">Đọc thoại và lời dẫn thành file mp3, đặt tên theo thứ tự thời gian. Cần khóa ElevenLabs và voice_id: nhập trong 🧰 Công cụ › ElevenLabs, hoặc cột voice_id của tab ASSET_BIBLE.</p>
     <div class="row"><button class="p" onclick="run({action:'voice'})" ${st.outputs.includes('voice_lines.csv')?'':'disabled'}>🔊 Đọc thoại</button>
     <span class="muted">${st.audio.length} file mp3</span></div>
     ${st.audio.length ? `<details><summary>Nghe thử</summary>${st.audio.map(a => `<div class="row"><span style="min-width:260px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/audio/'+a)}"></audio></div>`).join('')}</details>` : ''}
@@ -208,21 +210,37 @@ async function poll() {
   polling = false; render();
 }
 
-async function openSettings() {
-  const c = await api('settings');
-  const f = (k, label, ph) => `<label style="display:block;margin:8px 0"><span class="muted">${label}</span><br><input style="width:100%" id="s_${k}" value="${esc(c[k])}" placeholder="${esc(ph||'')}"></label>`;
-  openDlg('Cài đặt', `<p class="sub">Khóa lưu trong config.json ngay trên máy bạn, không gửi đi đâu ngoài nhà cung cấp tương ứng.</p>
-    ${f('ANTHROPIC_API_KEY','Khóa Claude (console.anthropic.com)','sk-ant-...')}${f('CLAUDE_MODEL','Model Claude','claude-opus-5-5')}
-    ${f('GEMINI_API_KEY','Khóa Gemini (aistudio.google.com)')}${f('GEMINI_MODEL','Model Gemini','gemini-2.5-pro')}
-    ${f('ELEVENLABS_API_KEY','Khóa ElevenLabs')}${f('ELEVENLABS_MODEL','Model ElevenLabs','eleven_multilingual_v2')}`, async () => {
-    const body = {}; ['ANTHROPIC_API_KEY','CLAUDE_MODEL','GEMINI_API_KEY','GEMINI_MODEL','ELEVENLABS_API_KEY','ELEVENLABS_MODEL'].forEach(k => body[k] = $('#s_' + k).value);
-    await api('settings', body); dlg.close();
-  });
+async function openSettings(focus) {
+  const c = await api('settings'); cfg = c;
+  const field = f => {
+    const v = esc(c.values[f.key]), ph = esc(f.ph || '');
+    const input = f.area ? `<textarea id="s_${f.key}" style="min-height:70px" placeholder="${ph}">${v}</textarea>`
+      : `<input style="width:100%" id="s_${f.key}" value="${v}" placeholder="${ph}" ${f.secret ? 'type="password" autocomplete="off"' : ''}>`;
+    return `<label style="display:block;margin:6px 0"><span class="muted">${esc(f.label)}</span>${input}</label>`;
+  };
+  const card = t => {
+    const n = t.fields.filter(f => c.filled[f.key]).length;
+    return `<details class="card" style="padding:10px 14px;margin-bottom:8px" ${t.id === focus ? 'open' : ''}><summary style="cursor:pointer"><b>${esc(t.name)}</b>
+      <span class="muted"> · ${n}/${t.fields.length} ô đã điền</span>${t.link ? ` · <a href="${t.link}" target="_blank">mở trang</a>` : ''}</summary>
+      ${t.fields.map(field).join('')}
+      ${['claude','gemini','elevenlabs'].includes(t.id) ? `<div class="row"><button onclick="testTool('${t.id}', this)">Kiểm tra khóa</button></div><pre id="t_${t.id}" class="hide"></pre>` : ''}</details>`;
+  };
+  openDlg('Công cụ & thông tin', `<p class="sub">Dán thông tin từng công cụ vào đây. App tự dùng khi cần: khóa API để chạy AI và đọc thoại, thông tin kênh và vidIQ để điền vào hướng dẫn nghiên cứu, dàn ý, kịch bản; cài đặt Flow để kiểm tra độ dài clip; mẫu Canva để mở nhanh. Tất cả lưu trong config.json trên máy bạn. Ô bí mật chỉ hiện 4 ký tự cuối; để nguyên nếu không đổi.</p>
+    ${c.schema.map(card).join('')}`, saveSettings);
   $('#dlgOk').textContent = 'Lưu';
+}
+async function saveSettings(silent) {
+  const body = {}; cfg.schema.forEach(t => t.fields.forEach(f => body[f.key] = $('#s_' + f.key).value));
+  cfg = await api('settings', body); if (silent !== true) { dlg.close(); render(); }
+}
+async function testTool(id, btn) {
+  await saveSettings(true); btn.disabled = true;
+  const r = await api('test/' + id); btn.disabled = false;
+  const el = $('#t_' + id); el.classList.remove('hide'); el.className = r.ok ? 'ok' : 'bad'; el.textContent = r.msg;
 }
 dlg.addEventListener('close', () => $('#dlgOk').textContent = 'Nạp kết quả');
 
-loadFilms().then(() => api('job').then(j => { if (j.running) poll(); }));
+api('settings').then(c => cfg = c).then(() => loadFilms()).then(() => api('job').then(j => { if (j.running) poll(); }));
 </script>
 </body>
 </html>

@@ -9,7 +9,11 @@ Cần Python 3.8+ và `pip install openpyxl`. Không cần SDK của Claude/Gemi
 
 Windows: bấm đúp `startApp.bat`. Mac/Linux: `./startApp.sh`. Hoặc `python app.py` → trình duyệt mở `http://localhost:8765`.
 
-- **⚙ Cài đặt**: nhập khóa Claude / Gemini / ElevenLabs (lưu ở `config.json` trên máy, không đưa lên git).
+- **🧰 Công cụ**: dán thông tin từng công cụ (lưu ở `config.json` trên máy, không đưa lên git):
+  - Claude, Gemini, ElevenLabs: khóa API, model, nút **Kiểm tra khóa** (ElevenLabs liệt kê luôn voice_id trong tài khoản); voice_id người dẫn chuyện và `TAG=voice_id` cho nhân vật.
+  - Kênh YouTube, vidIQ: handle, ngôn ngữ, thị trường, định hướng kênh, ngân sách credit, từ khóa hạt giống, kênh đối thủ. Tự chèn vào hướng dẫn nghiên cứu, dàn ý và kịch bản.
+  - Flow/Veo: model, tỉ lệ khung, độ dài tối đa mỗi clip (dùng để kiểm tra shot quá dài, ghi ở đầu file prompt từng cảnh).
+  - Canva: link mẫu Bulk Create (hiện nút mở nhanh ở bước xuất), brand kit. Công cụ khác: ô ghi chú tự do.
 - Mỗi bước có 3 nút: **Chạy bằng AI** (gọi API), **Copy prompt** (dán sang claude.ai / Gemini nếu không dùng API) và **Dán kết quả**.
 - **▶ Chạy hết tự động**: dàn ý → kịch bản từng chương → Asset Bible → micro-shot → xuất, bỏ qua bước đã làm.
 - Bước xuất có nút copy prompt ẢNH / VIDEO cho từng shot để dán vào Flow, và nút tải CSV Canva, file thoại.

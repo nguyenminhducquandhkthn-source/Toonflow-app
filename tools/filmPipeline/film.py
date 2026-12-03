@@ -49,11 +49,25 @@ def libraryContext(lib):
     return "\n".join(out) + "\n\n" + presets
 
 
+def channelContext(research=False):
+    """Thông tin kênh và công cụ người dùng nhập trong mục Công cụ của app (hoặc biến môi trường)."""
+    e = lambda k: os.environ.get(k, "").strip()
+    rows = [("Handle kênh", e("YOUTUBE_HANDLE")), ("Channel ID", e("YOUTUBE_CHANNEL_ID")), ("Ngôn ngữ phim", e("YOUTUBE_LANGUAGE")),
+            ("Thị trường chính", e("YOUTUBE_MARKETS")), ("Chủ đề kênh", e("YOUTUBE_NICHE")), ("Định hướng / phong cách", e("YOUTUBE_STYLE"))]
+    if research:
+        rows += [("Tài khoản vidIQ", e("VIDIQ_ACCOUNT")), ("Ngân sách credit mỗi lần", e("VIDIQ_CREDITS_PER_RUN")),
+                 ("Từ khóa hạt giống", e("VIDIQ_SEED_KEYWORDS")), ("Kênh đối thủ cần xem", e("VIDIQ_COMPETITORS"))]
+    rows = [f"- {k}: {v}" for k, v in rows if v]
+    return "## THÔNG TIN KÊNH (từ mục Công cụ)\n" + "\n".join(rows) if rows else ""
+
+
 def buildStage(stage, folder, srcFile):
     system = open(os.path.join(stageDir, f"{stage}.md"), encoding="utf-8").read()
     film = core.loadFilm(xlsxOf(folder))
     src = open(srcFile, encoding="utf-8").read()
     parts = [f"## ASSET ĐÃ CÓ TRONG SHEET\n{assetContext(film)}"]
+    if stage in ("outline", "script") and channelContext():
+        parts.insert(0, channelContext())
     if stage == "breakdown":
         chapters = "\n".join(f"- {c['id']}: {c['title']} ({c['part']})" for c in film["chapters"]) or "(chưa có)"
         parts += [f"## CHƯƠNG\n{chapters}", f"## THƯ VIỆN MÃ (chỉ dùng các mã này)\n{libraryContext(core.loadLibrary())}"]

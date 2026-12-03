@@ -305,6 +305,13 @@ def hhmmss(sec):
 
 
 # ---------- kiểm tra quy tắc ----------
+def maxClip():
+    try:
+        return float(os.environ.get("FLOW_CLIP_SECONDS") or 8)
+    except ValueError:
+        return 8.0
+
+
 def checkRules(film, lib):
     errors, warns = [], []
     tags = set(film["assets"])
@@ -328,8 +335,8 @@ def checkRules(film, lib):
         d = s["end"] - s["start"]
         if d <= 0:
             errors.append(f"{s['id']}: thời lượng {d}s không hợp lệ")
-        elif d > 8:
-            errors.append(f"{s['id']}: dài {d:g}s > 8s (Veo tạo tối đa 8s/clip)")
+        elif d > maxClip():
+            errors.append(f"{s['id']}: dài {d:g}s > {maxClip():g}s (giới hạn mỗi clip Flow/Veo)")
         if s.get("audioType") == "THOẠI" and not s.get("speaker"):
             errors.append(f"{s['id']}: có thoại nhưng thiếu người nói")
     for sc in film["scenes"]:
@@ -342,8 +349,8 @@ def checkRules(film, lib):
         if len({s["size"] for s in shots}) < 3 and len(shots) >= 3:
             warns.append(f"{sc['id']}: chỉ có {len({s['size'] for s in shots})} cỡ cảnh (cần ≥ 3)")
         total = shots[-1]["end"] - shots[0]["start"]
-        if sc.get("mode") == "Gộp" and total > 8:
-            errors.append(f"{sc['id']}: cảnh Gộp dài {total:g}s > 8s, chuyển sang Tách hoặc cắt bớt")
+        if sc.get("mode") == "Gộp" and total > maxClip():
+            errors.append(f"{sc['id']}: cảnh Gộp dài {total:g}s > {maxClip():g}s, chuyển sang Tách hoặc cắt bớt")
         for a, b in zip(shots, shots[1:]):
             if a["size"] == b["size"] and a["angle"] == b["angle"]:
                 warns.append(f"{a['id']} → {b['id']}: lặp cùng cỡ cảnh + góc máy")
@@ -365,6 +372,24 @@ def checkRules(film, lib):
 
 
 # ---------- xuất file ----------
+def voiceFromEnv(tag):
+    """voice_id dự phòng từ mục Công cụ của app: VOICE_NARRATOR và VOICE_MAP (mỗi dòng TAG=voice_id)."""
+    if tag == "NARRATOR" and os.environ.get("VOICE_NARRATOR"):
+        return os.environ["VOICE_NARRATOR"].strip()
+    for line in os.environ.get("VOICE_MAP", "").splitlines():
+        k, _, v = line.partition("=")
+        if k.strip() == tag:
+            return v.strip()
+    return ""
+
+
+def flowHeader():
+    e = lambda k: os.environ.get(k, "").strip()
+    bits = [f"Model: {e('FLOW_MODEL')}" if e("FLOW_MODEL") else "", f"Tỉ lệ: {e('FLOW_ASPECT')}" if e("FLOW_ASPECT") else "",
+            f"Tối đa {e('FLOW_CLIP_SECONDS')}s/clip" if e("FLOW_CLIP_SECONDS") else ""]
+    bits = [b for b in bits if b]
+    return f"Cài đặt Flow: {' · '.join(bits)}" if bits else ""
+
 def build(xlsxPath, outDir):
     lib = loadLibrary()
     film = loadFilm(xlsxPath)
@@ -398,7 +423,7 @@ def build(xlsxPath, outDir):
     for sid in order:
         sc = comp.sceneById.get(sid, {})
         shots = sorted(byScene[sid], key=lambda x: x["start"])
-        lines = [f"# {sid} · {sc.get('summary', '')} · {sc.get('mode', 'Tách')} · {len(shots)} shot", ""]
+        lines = [f"# {sid} · {sc.get('summary', '')} · {sc.get('mode', 'Tách')} · {len(shots)} shot", flowHeader(), ""]
         if sc.get("mode") == "Gộp":
             p = comp.combined(sid, shots)
             lines += ["## PROMPT VIDEO GỘP (dán 1 lần vào Flow, 8s)", p, "",
@@ -441,7 +466,7 @@ def build(xlsxPath, outDir):
             if r["dialogue_or_vo"]:
                 n += 1
                 spk = r["speaker_id"] or "NARRATOR"
-                vid = film["assets"].get(spk, {}).get("voiceId", "") or film["style"].get(f"VOICE_{spk}", "")
+                vid = film["assets"].get(spk, {}).get("voiceId", "") or film["style"].get(f"VOICE_{spk}", "") or voiceFromEnv(spk)
                 w.writerow([n, r["shot_id"], r["film_time"], spk, vid, r["dialogue_or_vo"], r["pause_after_sec"],
                             f"{n:04d}_{r['shot_id']}_{spk}.mp3"])
 

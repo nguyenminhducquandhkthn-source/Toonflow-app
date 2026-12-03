@@ -15,7 +15,46 @@ configPath = os.path.join(here, "config.json")
 filmsDir = os.path.join(here, "phim")
 job = {"running": False, "title": "", "log": "", "ok": None}
 jobLock = threading.Lock()
-keyNames = ["ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL", "ELEVENLABS_API_KEY", "ELEVENLABS_MODEL", "DEFAULT_API"]
+# Mục "Công cụ": mỗi công cụ một nhóm ô. secret = che khi hiển thị; area = ô nhiều dòng.
+toolSchema = [
+    {"id": "claude", "name": "Claude", "link": "https://console.anthropic.com/settings/keys", "fields": [
+        {"key": "ANTHROPIC_API_KEY", "label": "Khóa API", "secret": True, "ph": "sk-ant-..."},
+        {"key": "CLAUDE_MODEL", "label": "Model", "ph": "claude-opus-5-5"}]},
+    {"id": "gemini", "name": "Gemini", "link": "https://aistudio.google.com/apikey", "fields": [
+        {"key": "GEMINI_API_KEY", "label": "Khóa API", "secret": True},
+        {"key": "GEMINI_MODEL", "label": "Model", "ph": "gemini-2.5-pro"}]},
+    {"id": "elevenlabs", "name": "ElevenLabs", "link": "https://elevenlabs.io/app/settings/api-keys", "fields": [
+        {"key": "ELEVENLABS_API_KEY", "label": "Khóa API", "secret": True},
+        {"key": "ELEVENLABS_MODEL", "label": "Model giọng", "ph": "eleven_multilingual_v2"},
+        {"key": "VOICE_NARRATOR", "label": "voice_id người dẫn chuyện (NARRATOR)"},
+        {"key": "VOICE_MAP", "label": "voice_id nhân vật, mỗi dòng TAG=voice_id (dùng khi ASSET_BIBLE để trống)", "area": True, "ph": "GENERAL_ARAD=abc123\nNABU_SEER=def456"}]},
+    {"id": "youtube", "name": "Kênh YouTube", "link": "https://studio.youtube.com", "fields": [
+        {"key": "YOUTUBE_HANDLE", "label": "Handle kênh", "ph": "@tenkenh"},
+        {"key": "YOUTUBE_CHANNEL_ID", "label": "Channel ID", "ph": "UC..."},
+        {"key": "YOUTUBE_LANGUAGE", "label": "Ngôn ngữ phim / lời dẫn", "ph": "vi hoặc en"},
+        {"key": "YOUTUBE_MARKETS", "label": "Thị trường chính", "ph": "VN, US"},
+        {"key": "YOUTUBE_NICHE", "label": "Chủ đề kênh", "ph": "phim sử thi kinh thánh AI"},
+        {"key": "YOUTUBE_STYLE", "label": "Định hướng kênh, phong cách kể, điều cần tránh", "area": True}]},
+    {"id": "vidiq", "name": "vidIQ", "link": "https://app.vidiq.com", "fields": [
+        {"key": "VIDIQ_ACCOUNT", "label": "Tài khoản vidIQ (email)"},
+        {"key": "VIDIQ_CREDITS_PER_RUN", "label": "Credit tối đa mỗi lần nghiên cứu", "ph": "30"},
+        {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống, cách nhau dấu phẩy", "ph": "biblical epic full movie, phim kinh thánh"},
+        {"key": "VIDIQ_COMPETITORS", "label": "Kênh đối thủ theo dõi, cách nhau dấu phẩy", "ph": "@kenh1, @kenh2"}]},
+    {"id": "flow", "name": "Google Flow / Veo", "link": "https://labs.google/fx/tools/flow", "fields": [
+        {"key": "FLOW_ACCOUNT", "label": "Tài khoản Google dùng Flow"},
+        {"key": "FLOW_MODEL", "label": "Model video", "ph": "Veo 3.1 - Quality"},
+        {"key": "FLOW_ASPECT", "label": "Tỉ lệ khung", "ph": "16:9"},
+        {"key": "FLOW_CLIP_SECONDS", "label": "Độ dài tối đa mỗi clip (giây)", "ph": "8"},
+        {"key": "FLOW_NOTES", "label": "Ghi chú (gói, giới hạn credit, cách đặt tên clip...)", "area": True}]},
+    {"id": "canva", "name": "Canva", "link": "https://www.canva.com", "fields": [
+        {"key": "CANVA_TEMPLATE_URL", "label": "Link mẫu storyboard dùng Bulk Create", "ph": "https://www.canva.com/design/..."},
+        {"key": "CANVA_BRAND_KIT", "label": "Brand kit / font / màu"},
+        {"key": "CANVA_NOTES", "label": "Ghi chú", "area": True}]},
+    {"id": "other", "name": "Công cụ khác", "fields": [
+        {"key": "EXTRA_TOOLS", "label": "Thông tin công cụ khác (tên, link, khóa, ghi chú)", "area": True, "secret": True}]},
+]
+keyNames = [f["key"] for t in toolSchema for f in t["fields"]] + ["DEFAULT_API"]
+secretKeys = {f["key"] for t in toolSchema for f in t["fields"] if f.get("secret")}
 
 
 # ---------- cài đặt ----------
@@ -30,16 +69,43 @@ def applyConfig(cfg):
     for k in keyNames:
         if cfg.get(k):
             os.environ[k] = cfg[k]
+        else:
+            os.environ.pop(k, None)
+
+
+def mask(v):
+    if not v:
+        return ""
+    return "•••• " + v[-4:] if len(v) > 8 else "••••"
 
 
 def publicConfig():
     cfg = loadConfig()
-    out = {}
-    for k in keyNames:
-        v = cfg.get(k, "")
-        out[k] = (v[:6] + "…" + v[-4:]) if k.endswith("_KEY") and len(v) > 12 else v
-    out["hasKey"] = {k: bool(cfg.get(k)) for k in keyNames if k.endswith("_KEY")}
-    return out
+    values = {k: (mask(cfg.get(k, "")) if k in secretKeys else cfg.get(k, "")) for k in keyNames}
+    return {"schema": toolSchema, "values": values, "filled": {k: bool(cfg.get(k)) for k in keyNames}}
+
+
+def testTool(tool):
+    """Kiểm tra khóa bằng một lệnh đọc miễn phí."""
+    import urllib.request
+    cfg = loadConfig()
+    req = {
+        "claude": ("https://api.anthropic.com/v1/models", {"x-api-key": cfg.get("ANTHROPIC_API_KEY", ""), "anthropic-version": "2023-06-01"}),
+        "gemini": ("https://generativelanguage.googleapis.com/v1beta/models", {"x-goog-api-key": cfg.get("GEMINI_API_KEY", "")}),
+        "elevenlabs": ("https://api.elevenlabs.io/v1/voices", {"xi-api-key": cfg.get("ELEVENLABS_API_KEY", "")}),
+    }.get(tool)
+    if not req:
+        return {"ok": None, "msg": "Công cụ này không có API kiểm tra được từ app, thông tin chỉ dùng để điền vào prompt và hướng dẫn."}
+    if not list(req[1].values())[0]:
+        return {"ok": False, "msg": "Chưa nhập khóa."}
+    try:
+        data = json.loads(urllib.request.urlopen(urllib.request.Request(req[0], headers=req[1]), timeout=20).read())
+    except Exception as e:
+        return {"ok": False, "msg": f"Không kết nối được: {e}"}
+    if tool == "elevenlabs":
+        voices = [f"{v['name']}: {v['voice_id']}" for v in data.get("voices", [])][:30]
+        return {"ok": True, "msg": "Khóa dùng được. Giọng trong tài khoản:\n" + "\n".join(voices)}
+    return {"ok": True, "msg": "Khóa dùng được."}
 
 
 # ---------- trạng thái phim ----------
@@ -146,10 +212,11 @@ def startAction(name, body):
 
 
 def stagePrompt(name, stage, file):
+    applyConfig(loadConfig())
     base = filmPath(name)
-    src = os.path.join(base, "research", "brief.md") if stage == "outline" else os.path.join(base, file)
     if stage == "research":
-        return open(os.path.join(here, "stagePrompts", "research.md"), encoding="utf-8").read()
+        return open(os.path.join(here, "stagePrompts", "research.md"), encoding="utf-8").read() + "\n\n" + film.channelContext(research=True)
+    src = os.path.join(base, "research", "brief.md") if stage == "outline" else os.path.join(base, file)
     system, user = film.buildStage(stage, base, src)
     return f"{system}\n\n---\n\n{user}"
 
@@ -219,10 +286,13 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 cfg = loadConfig()
                 for k, v in self.body().items():
-                    if k in keyNames and v is not None and "…" not in v:
+                    if k in keyNames and v is not None and not v.startswith("••••"):
                         cfg[k] = v.strip()
-                json.dump(cfg, open(configPath, "w", encoding="utf-8"), indent=2)
+                json.dump(cfg, open(configPath, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+                applyConfig(cfg)
             return self.send(200, publicConfig())
+        if len(p) == 2 and p[0] == "test":
+            return self.send(200, testTool(p[1]))
         if p == ["job"]:
             return self.send(200, job)
         if len(p) >= 2 and p[0] == "film":
