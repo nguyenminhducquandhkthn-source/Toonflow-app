@@ -15,6 +15,8 @@ CRITERIA = {
     "script": "Đủ dài cho thời lượng chương, không bị cắt ngang, mở đầu chương cuốn, thoại tự nhiên và đúng tính cách, lời dẫn giàu hình ảnh, bám dàn ý, không mâu thuẫn với chương trước, đúng ngôn ngữ kênh.",
     "assets": "Mọi nhân vật, bối cảnh, đạo cụ có mô tả cố định (anchor) đủ cụ thể để AI vẽ giống nhau mọi shot (tuổi, khuôn mặt, tóc, trang phục, màu), không mâu thuẫn giữa các asset, hợp thời đại câu chuyện.",
     "shots": "Đủ cảnh như kịch bản, không lặp góc máy liên tiếp, mỗi shot tối đa 8 giây, cỡ cảnh và chuyển động phục vụ cảm xúc, thoại khớp shot, prompt rõ ràng.",
+    "refImage": "Ảnh khớp đúng mô tả (tuổi, khuôn mặt, tóc, trang phục, màu, chất liệu, kiến trúc), hợp thời đại câu chuyện, rõ nét, không méo, không thừa ngón tay, không chữ hay logo, nhân vật thấy rõ mặt và toàn thân, đủ tốt để làm mẫu cho cả phim.",
+    "frame": "Ảnh khung đầu đúng nội dung shot (hành động, cỡ cảnh, góc máy, ánh sáng), nhân vật và bối cảnh GIỐNG ảnh tham chiếu đi kèm (mặt, tóc, trang phục, kiến trúc), bố cục điện ảnh 16:9, không méo hình, không thừa ngón tay, không chữ lạ.",
     "clip": "Khuôn mặt và trang phục đúng mô tả nhân vật, không méo hình, không thừa ngón tay hay vật thể lạ, không chữ lạ trên hình, đúng nội dung prompt, chuyển động tự nhiên.",
     "editStyle": "Phân tích có dẫn chứng từ video đối thủ cụ thể (thể loại nhạc, nhịp cắt, chuyển cảnh, âm lượng), đủ để áp dụng.",
     "music": "Nhạc hợp cảm xúc từng chương, có nguồn và giấy phép dùng thương mại, không có lời (để không lấn giọng), âm lượng nhạc thấp hơn giọng đọc.",
@@ -87,18 +89,19 @@ class Gate:
             os.remove(p)
 
     # ---- chấm ----
-    def judge(self, kind, item, title, rules=None, material=None, video=None, dept=None):
+    def judge(self, kind, item, title, rules=None, material=None, video=None, dept=None, image=None):
         """Chấm một sản phẩm. rules: hàm trả danh sách lỗi quy tắc; material: hàm trả văn bản cho AI đọc;
         video: (đường dẫn mp4, mô tả) để Gemini xem clip. Trả dict(pass, score, issues, good).
         AI chấm lỗi thì thử lại 3 lần; vẫn lỗi thì DỪNG hỏi bạn, không cho bước đi tiếp khi chưa được chấm."""
         self.B.set("review", status="đang làm", task=f"Chấm: {title}")
         issues = list(rules() if rules else [])
         res = dict(score=None, good=[])
-        if not issues and env("REVIEW_AI", "on") != "off" and (video or material):
+        if not issues and env("REVIEW_AI", "on") != "off" and (video or material or image):
             err = None
             for i in range(3):
                 try:
-                    res = self.aiVideo(kind, *video) if video else self.aiText(kind, title, material())
+                    res = (self.aiVideo(kind, *video) if video else self.aiImage(kind, *image) if image
+                           else self.aiText(kind, title, material()))
                     err = None
                     break
                 except (SystemExit, Exception) as e:
@@ -152,6 +155,28 @@ class Gate:
         data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
         return data
 
+    def aiImage(self, kind, paths, desc):
+        """Gemini xem ảnh. paths[0] là ảnh cần chấm, các ảnh sau là ảnh tham chiếu để so độ giống."""
+        key = env("GEMINI_API_KEY")
+        if not key:
+            raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem ảnh.")
+        minScore = env("REVIEW_MIN_SCORE", "7")
+        parts = []
+        for i, p in enumerate(paths):
+            parts.append({"text": "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"})
+            mime = "image/jpeg" if p.lower().endswith((".jpg", ".jpeg")) else "image/webp" if p.lower().endswith(".webp") else "image/png"
+            parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(open(p, "rb").read()).decode()}})
+        parts.append({"text": f"## TIÊU CHÍ\n{CRITERIA[kind]}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"})
+        body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"maxOutputTokens": 4096}}
+        model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
+        res = llm.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+        u = res.get("usageMetadata", {})
+        llm.usage("gemini", u.get("promptTokenCount"), u.get("candidatesTokenCount"))
+        data = llm.extractJson("".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"]))
+        data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
+        return data
+
     def shrink(self, path):
         """Clip lớn hơn 18 MB: thu nhỏ còn 480p bằng ffmpeg để gửi Gemini xem (không đụng file gốc)."""
         ff = shutil.which("ffmpeg")
@@ -163,7 +188,7 @@ class Gate:
         return tmp
 
     # ---- vòng làm → duyệt → sửa ----
-    def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None):
+    def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None, image=None):
         """Phòng `dept` làm `item`; Phòng Duyệt chấm; chưa đạt thì trả về kèm góp ý (tối đa MAX_REDO lần), rồi chặn.
         make(feedback) tạo sản phẩm; exists() cho biết đã có sản phẩm chưa (có rồi thì chấm luôn, không làm lại);
         redo() dọn sản phẩm cũ trước khi làm lại (vd xóa clip hỏng)."""
@@ -178,7 +203,7 @@ class Gate:
                     redo()
                 self.B.say(dept, title + (f" (làm lại lần {attempt}, theo góp ý Phòng Duyệt)" if attempt else ""))
                 make(feedback)
-            res = self.judge(kind, item, title, rules, material, video() if video else None, dept=dept)
+            res = self.judge(kind, item, title, rules, material, video() if video else None, dept=dept, image=image() if image else None)
             if res["pass"]:
                 return True
             self.B.data[dept]["redo"] += 1

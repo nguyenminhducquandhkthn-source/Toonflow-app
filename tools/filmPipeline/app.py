@@ -32,7 +32,7 @@ except Exception:
     raise
 
 here = core.here
-codeFiles = ["app.py", "core.py", "film.py", "llm.py", "agents.py", "review.py", "flow.py", "sound.py", "capcut.py", "publish.py",
+codeFiles = ["app.py", "core.py", "film.py", "llm.py", "agents.py", "review.py", "flow.py", "sound.py", "capcut.py", "publish.py", "art.py",
              os.path.join("web", "index.html"), os.path.join("web", "office.js")]
 codeStamp = lambda: max(os.path.getmtime(os.path.join(here, f)) for f in codeFiles if os.path.exists(os.path.join(here, f)))
 startStamp = codeStamp()
@@ -70,7 +70,14 @@ toolSchema = [
         {"key": "VIDEO_ENGINE", "label": "Tạo clip bằng: flow = Google Flow (tài khoản của bạn) · omni = Gemini Omni Flash qua API (tính USD) · manual = tự làm", "ph": "flow"},
         {"key": "VIDEO_MODE", "label": "Phạm vi: all = cả phim · ch1 = thử chương đầu · off = tắt", "ph": "all"},
         {"key": "FLOW_PROFILE", "label": "Hồ sơ Flow đang dùng (mỗi tài khoản Google một tên, vd acc1, acc2). Hết credit thì đăng nhập tên mới.", "ph": "acc1"},
-        {"key": "FLOW_MODEL", "label": "Model: omni-1.2-flash, omni-flash, veo-fast, veo-quality, veo-lite", "ph": "omni-1.2-flash"},
+        {"key": "FLOW_MODEL", "label": "Model video: omni-1.2-flash (3 credit/giây ở 720p, 1 ở 360p), veo-lite (10 credit/clip, Ultra 5). Veo Fast/Quality ngừng từ 5/12/2026", "ph": "omni-1.2-flash"},
+        {"key": "FLOW_IMAGE_MODEL", "label": "Model ảnh (tham chiếu + khung đầu): nano2 (nhanh), nano-pro (đẹp hơn, chậm hơn), image4. Ảnh không trừ credit, tính lượt mỗi ngày", "ph": "nano2"},
+        {"key": "REF_IMAGES", "label": "Vẽ ảnh tham chiếu nhân vật chính, bối cảnh chính, đồ vật (on/off)", "ph": "on"},
+        {"key": "FRAME_IMAGES", "label": "Vẽ ảnh khung đầu mỗi clip rồi tạo clip từ ảnh đó (on/off)", "ph": "on"},
+        {"key": "SPLIT_SHOTS", "label": "Cảnh “Gộp” cũng tách mỗi micro-shot một clip, mỗi clip một góc máy (on/off)", "ph": "on"},
+        {"key": "REF_MAX_CHARS", "label": "Số nhân vật chính tối đa được vẽ (xuất hiện ≥ REF_MIN_SHOTS shot, mặc định 3)", "ph": "25"},
+        {"key": "REF_MAX_LOCS", "label": "Số bối cảnh chính tối đa (dùng ≥ 2 cảnh)", "ph": "25"},
+        {"key": "REF_MAX_PROPS", "label": "Số đồ vật tối đa", "ph": "15"},
         {"key": "FLOW_ASPECT", "label": "Tỉ lệ khung", "ph": "16:9"},
         {"key": "VIDEO_RESOLUTION", "label": "Độ phân giải", "ph": "720p"},
         {"key": "FLOW_CLIP_SECONDS", "label": "Độ dài tối đa mỗi clip (giây)", "ph": "8"},
@@ -234,6 +241,8 @@ def filmStatus(name):
         outputs=outputs,
         audio=audio,
         videos=listDir(os.path.join(out, "video"), ".mp4"),
+        anchors=listDir(os.path.join(out, "anchors"), ".png"),
+        frames=listDir(os.path.join(out, "frames"), ".png"),
         music=listDir(os.path.join(out, "music"), ".mp3"),
         capcut=listDir(os.path.join(out, "capcut")),
         publish=listDir(os.path.join(out, "publish")),

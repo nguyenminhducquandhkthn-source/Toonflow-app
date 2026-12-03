@@ -19,7 +19,7 @@
 """
 import argparse, csv, datetime, json, os, re, sys, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import agents, capcut, core, flow, llm, publish, review, sound, video
+import agents, art, capcut, core, flow, llm, publish, review, sound, video
 
 stageDir = os.path.join(core.here, "stagePrompts")
 
@@ -326,6 +326,26 @@ def runTeam(a, B):
     G.step("art", "assets", "assets", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ", make=makeArt, exists=artDone,
            rules=lambda: agents.qaAssets(loadF()),
            material=lambda: "\n".join(f"- {t} ({x.get('type')}): {x.get('anchor')}" for t, x in loadF()["assets"].items()))
+    engine = os.environ.get("VIDEO_ENGINE", "flow") or "flow"
+    useFlow = engine == "flow" and videoMode() not in ("off", "", "tat")
+
+    def needGflow():
+        if not flow.gflowCmd():
+            G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", ["Máy chưa có gflow-cli."], kind="setup",
+                    action="Cài gflow-cli (xem 🧰 Công cụ › Google Flow), đăng nhập tài khoản Flow, rồi bấm ▶ Chạy hết.")
+
+    def guarded(dept, item, title, fn):
+        """Gọi Flow; hết credit/lượt hoặc hết phiên đăng nhập thì DỪNG và báo bạn đổi tài khoản."""
+        try:
+            return fn()
+        except flow.OutOfCredit as e:
+            G.block(dept, item, title, [f"Hết credit/lượt Flow ({e})."], kind="credit",
+                    action="HẾT LƯỢT FLOW: đăng nhập tài khoản khác trong 🧰 Công cụ › Google Flow (hoặc chờ sang ngày mai với lượt ảnh), rồi bấm ▶ Chạy hết để làm tiếp.")
+        except flow.NeedLogin as e:
+            G.block(dept, item, title, [str(e)], kind="login", action="Đăng nhập lại Flow trong 🧰 Công cụ › Google Flow, rồi bấm ▶ Chạy hết.")
+        except FileNotFoundError as e:
+            G.block(dept, "setup:gflow", "Cài công cụ điều khiển Flow", [str(e)], kind="setup", action=str(e))
+
     B.set("art", status="xong", done=len(files), total=len(files))
 
     # 4. Đạo diễn hình ảnh: micro-shot từng chương, rồi xuất prompt
@@ -348,18 +368,65 @@ def runTeam(a, B):
         for c in json.load(open(os.path.join(out, "clips.json"), encoding="utf-8")):
             if c.get("chapter") in remade or any(c["scene"].startswith(s) for s in remade):
                 G.forget(f"clip:{c['id']}")
+    # 4a. Phòng Mỹ thuật vẽ ảnh tham chiếu nhân vật chính, bối cảnh chính, đồ vật quan trọng (mỗi ảnh qua Phòng Duyệt).
+    # Làm sau khi bóc shot để biết ai/cảnh nào xuất hiện nhiều.
+    remadeRefs = set()
+    if useFlow and os.environ.get("REF_IMAGES", "on").strip().lower() != "off":
+        needGflow()
+        filmNow = loadF()
+        picks = art.pickRefs(filmNow)
+        kindName = {"char": "nhân vật", "loc": "bối cảnh", "prop": "đồ vật"}
+        B.say("art", f"Vẽ ảnh tham chiếu: {sum(k == 'char' for _, k, _ in picks)} nhân vật, {sum(k == 'loc' for _, k, _ in picks)} bối cảnh, "
+                     f"{sum(k == 'prop' for _, k, _ in picks)} đồ vật")
+        for n, (tag, k, uses) in enumerate(picks, 1):
+            B.set("art", done=n - 1, total=len(picks))
+            dst, asset = art.refPath(out, tag), filmNow["assets"][tag]
+            prompt = art.refPrompt(asset, k, filmNow["style"])
+
+            def makeRef(fb, tag=tag, dst=dst, prompt=prompt, k=k):
+                guarded("art", f"ref:{tag}", f"Ảnh tham chiếu {tag}",
+                        lambda: flow.generateImage(prompt + (" Fix: " + "; ".join(fb) if fb else ""), dst, aspect="1:1" if k == "prop" else "16:9"))
+                remadeRefs.add(tag)
+            G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
+                   exists=lambda dst=dst: os.path.exists(dst), rules=lambda dst=dst: art.checkImage(dst),
+                   image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
+                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst))
+        B.set("art", done=len(picks), total=len(picks))
+    B.set("art", status="xong")
+    # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
+    if useFlow and os.environ.get("FRAME_IMAGES", "on").strip().lower() != "off":
+        needGflow()
+        fclips = flow.clipsFor(out, videoMode())
+        B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
+        for n, c in enumerate(fclips, 1):
+            B.set("dop", done=n - 1, total=len(fclips))
+            fp, vp = art.framePath(out, c["id"]), os.path.join(out, "video", c["id"] + ".mp4")
+            if os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
+                os.makedirs(os.path.join(out, "frames", "_cu"), exist_ok=True)
+                os.replace(fp, os.path.join(out, "frames", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.png"))
+                G.forget(f"frame:{c['id']}")
+
+            def makeFrame(fb, c=c, fp=fp, vp=vp):
+                guarded("dop", f"frame:{c['id']}", f"Ảnh khung {c['id']}",
+                        lambda: flow.generateImage((c.get("image") or c["prompt"]) + (" Fix: " + "; ".join(fb) if fb else ""), fp, flow.anchorRefs(out, c)))
+                if os.path.exists(vp):  # khung đổi thì clip cũ không còn khớp: cất đi để quay lại
+                    os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
+                    os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
+                    G.forget(f"clip:{c['id']}")
+            G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
+                   exists=lambda fp=fp: os.path.exists(fp), rules=lambda fp=fp: art.checkImage(fp),
+                   image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
+                   redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp))
     B.set("dop", status="xong", done=len(files), total=len(files))
 
     # 5. Quay phim AI (Google Flow)
     step(5, T, "Phòng Quay phim AI: tạo clip bằng Google Flow")
     mode = videoMode()
-    engine = os.environ.get("VIDEO_ENGINE", "flow") or "flow"
     if mode in ("off", "", "tat"):
         B.say("camera", "Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
     else:
-        if engine == "flow" and not flow.gflowCmd():
-            G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", ["Máy chưa có gflow-cli."], kind="setup",
-                    action="Cài gflow-cli (xem 🧰 Công cụ › Google Flow), đăng nhập tài khoản Flow, rồi bấm ▶ Chạy hết.")
+        if engine == "flow":
+            needGflow()
         clips = flow.clipsFor(out, mode)
         B.say("camera", f"{len(clips)} clip ({'cả phim' if mode == 'all' else 'chương đầu'}) bằng {engine}")
         for n, c in enumerate(clips, 1):
@@ -367,18 +434,10 @@ def runTeam(a, B):
             dst = os.path.join(out, "video", c["id"] + ".mp4")
 
             def make(fb, c=c):
-                try:
-                    usd = flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else "")))
-                    if usd:
-                        B.cost(usd, "camera")
-                except flow.OutOfCredit as e:
-                    G.block("camera", f"clip:{c['id']}", f"Clip {c['id']}", [f"Hết credit Flow ({e})."], kind="credit",
-                            action="HẾT CREDIT FLOW: đổi tài khoản trong 🧰 Công cụ › Google Flow (đăng nhập hồ sơ mới), rồi bấm ▶ Chạy hết để làm tiếp.")
-                except flow.NeedLogin as e:
-                    G.block("camera", f"clip:{c['id']}", f"Clip {c['id']}", [str(e)], kind="login",
-                            action="Đăng nhập lại Flow trong 🧰 Công cụ › Google Flow, rồi bấm ▶ Chạy hết.")
-                except FileNotFoundError as e:
-                    G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", [str(e)], kind="setup", action=str(e))
+                usd = guarded("camera", f"clip:{c['id']}", f"Clip {c['id']}",
+                              lambda: flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else ""))))
+                if usd:
+                    B.cost(usd, "camera")
             G.step("camera", "clip", f"clip:{c['id']}", f"Clip {c['id']} ({c['seconds']:g}s)", make=make,
                    exists=lambda dst=dst: os.path.exists(dst),
                    rules=lambda dst=dst, c=c: flow.checkClip(dst, c),

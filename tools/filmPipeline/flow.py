@@ -94,17 +94,8 @@ def snapDuration(model, seconds):
     return min(15, max(3, s))
 
 
-def generateFlow(clip, dst, refs):
-    model = env("FLOW_MODEL", "omni-1.2-flash")
-    if " " in model:  # giá trị cũ kiểu "Veo 3.1 - Quality"
-        model = "veo-quality" if "quality" in model.lower() else "veo-fast"
-    mode = "r2v" if refs else "t2v"
-    args = ["video", mode, clip["prompt"] + "\nNo text, no subtitles, no watermark.", "--model", model,
-            "--duration", str(snapDuration(model, clip["seconds"])), "--aspect", env("FLOW_ASPECT", "16:9"),
-            "--resolution", env("VIDEO_RESOLUTION", "720p"), "--out-file", dst, "--json"] + profileArgs()
-    for r in refs[:7 if model.startswith("omni") else 3]:
-        args += ["--ref", r]
-    r = run(args)
+def failed(r, dst, what="video"):
+    """Đọc kết quả gflow: ổn thì về, hết credit/lượt thì OutOfCredit, hết phiên thì NeedLogin, còn lại RuntimeError."""
     text = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0 and os.path.exists(dst):
         return
@@ -112,10 +103,50 @@ def generateFlow(clip, dst, refs):
         raise NeedLogin("Phiên đăng nhập Flow đã hết hạn.")
     low = text.lower()
     if r.returncode in (4, 45) or any(w in low for w in OUT_OF_CREDIT):
+        if what == "image":
+            # ảnh không tính credit mà tính theo lượt mỗi ngày của từng model
+            raise OutOfCredit("hết lượt tạo ảnh hôm nay của tài khoản Flow này")
         left = credits()
         if left is None or left <= 0 or r.returncode == 45 or "credit" in low:
             raise OutOfCredit(f"còn {left if left is not None else '?'} credit")
     raise RuntimeError(f"gflow lỗi {r.returncode}: {text.strip()[-300:]}")
+
+
+def videoModel():
+    model = env("FLOW_MODEL", "omni-1.2-flash")
+    if " " in model:  # giá trị cũ kiểu "Veo 3.1 - Quality"
+        model = "veo-quality" if "quality" in model.lower() else "veo-fast"
+    return model
+
+
+def generateFlow(clip, dst, refs, frame=None):
+    """frame có: i2v (ảnh khung đầu giữ đúng bố cục, nhân vật); không có: r2v với ảnh tham chiếu, hoặc t2v."""
+    model = videoModel()
+    prompt = clip["prompt"] + "\nNo text, no subtitles, no watermark."
+    if frame:
+        args = ["video", "i2v", "--initial-frame", frame, prompt]
+    elif refs and model != "veo-quality":
+        args = ["video", "r2v", prompt]
+        for r in refs[:7 if model.startswith("omni") else 3]:
+            args += ["--ref", r]
+    else:
+        args = ["video", "t2v", prompt]
+    args += ["--model", model, "--duration", str(snapDuration(model, clip["seconds"])), "--aspect", env("FLOW_ASPECT", "16:9"),
+             "--out-file", dst, "--json"] + profileArgs()
+    if model.startswith("omni"):  # chỉ Omni có lựa chọn độ phân giải; Veo mà truyền vào thì gflow dừng (exit 11)
+        args += ["--resolution", env("VIDEO_RESOLUTION", "720p")]
+    failed(run(args), dst)
+
+
+def generateImage(prompt, dst, refs=(), aspect="16:9"):
+    """Vẽ 1 ảnh bằng Flow (Nano Banana). refs: ảnh tham chiếu cục bộ (i2i) để giữ đúng nhân vật, bối cảnh.
+    Ảnh Flow không trừ credit mà tính theo lượt mỗi ngày."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    args = ["image", "i2i" if refs else "t2i", prompt + "\nNo text, no letters, no watermark.", "--model", env("FLOW_IMAGE_MODEL", "nano2"),
+            "--aspect", aspect, "--out-file", dst, "--json"] + profileArgs()
+    for r in list(refs)[:4]:
+        args += ["--ref", r]
+    failed(run(args, timeout=900), dst, "image")
 
 
 def anchorRefs(outDir, clip):
@@ -151,7 +182,8 @@ def makeClip(outDir, clip):
         return 0.07 * max(3, clip["seconds"])
     if engine == "manual":
         raise NeedLogin(f"Chế độ tự làm: tạo clip {clip['id']} trên Flow từ output/flow/, lưu thành output/video/{clip['id']}.mp4")
-    generateFlow(clip, dst, anchorRefs(outDir, clip))
+    frame = os.path.join(outDir, "frames", clip["id"] + ".png")
+    generateFlow(clip, dst, anchorRefs(outDir, clip), frame if os.path.exists(frame) else None)
     return 0.0
 
 

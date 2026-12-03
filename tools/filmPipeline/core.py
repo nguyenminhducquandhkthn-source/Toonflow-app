@@ -359,7 +359,7 @@ def checkRules(film, lib):
         if len({s["size"] for s in shots}) < 3 and len(shots) >= 3:
             warns.append(f"{sc['id']}: chỉ có {len({s['size'] for s in shots})} cỡ cảnh (cần ≥ 3)")
         total = shots[-1]["end"] - shots[0]["start"]
-        if sc.get("mode") == "Gộp" and total > maxClip():
+        if sc.get("mode") == "Gộp" and total > maxClip() and os.environ.get("SPLIT_SHOTS", "on").strip().lower() == "off":
             errors.append(f"{sc['id']}: cảnh Gộp dài {total:g}s > {maxClip():g}s, chuyển sang Tách hoặc cắt bớt")
         for a, b in zip(shots, shots[1:]):
             if a["size"] == b["size"] and a["angle"] == b["angle"]:
@@ -434,28 +434,30 @@ def build(xlsxPath, outDir):
         sc = comp.sceneById.get(sid, {})
         shots = sorted(byScene[sid], key=lambda x: x["start"])
         lines = [f"# {sid} · {sc.get('summary', '')} · {sc.get('mode', 'Tách')} · {len(shots)} shot", flowHeader(), ""]
-        if sc.get("mode") == "Gộp":
+        # SPLIT_SHOTS=on (mặc định): mỗi micro-shot một clip riêng có ảnh khung riêng, góc và cỡ cảnh riêng
+        if sc.get("mode") == "Gộp" and os.environ.get("SPLIT_SHOTS", "on").strip().lower() == "off":
             p = comp.combined(sid, shots)
             lines += ["## PROMPT VIDEO GỘP (dán 1 lần vào Flow, 8s)", p, "",
                       "## ẢNH KEYFRAME (frame đầu, dùng Frames to Video)", comp.image(shots[0]), ""]
-            flowAll.append((sid, p))
+            flowAll.append((sid, p, comp.image(shots[0])))
         else:
             for s in shots:
                 lines += [f"## {s['id']} ({s['end'] - s['start']:g}s)", "ẢNH:", comp.image(s), "", "VIDEO:", comp.video(s), ""]
-                flowAll.append((s["id"], comp.video(s)))
+                flowAll.append((s["id"], comp.video(s), comp.image(s)))
         open(os.path.join(outDir, "flow", f"{sid}.txt"), "w", encoding="utf-8").write("\n".join(lines))
 
     clipList = []
-    for cid, prompt in flowAll:
+    for cid, prompt, image in flowAll:
         sid = cid if cid in byScene else cid.rsplit("-", 1)[0]
         sh = byScene[sid] if cid == sid else [x for x in byScene[sid] if x["id"] == cid]
         tags = {x.get(k) for x in sh for k in ("char1", "char2")} | {comp.sceneById.get(sid, {}).get("location")}
         clipList.append(dict(id=cid, scene=sid, chapter=comp.sceneById.get(sid, {}).get("chapter", ""),
                              seconds=round(sum(x["end"] - x["start"] for x in sh), 2), prompt=prompt,
+                             image=re.sub(r"\s*--ar\s+\S+", "", image),
                              shots=[x["id"] for x in sh], tags=sorted(t for t in tags if t and t in film["assets"])))
     json.dump(clipList, open(os.path.join(outDir, "clips.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     with open(os.path.join(outDir, "video_prompts.txt"), "w", encoding="utf-8") as f:
-        f.write("\n\n".join(p for _, p in flowAll) + "\n")
+        f.write("\n\n".join(p for _, p, _ in flowAll) + "\n")
     with open(os.path.join(outDir, "image_prompts.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(r["image_prompt"] for r in records) + "\n")
 
