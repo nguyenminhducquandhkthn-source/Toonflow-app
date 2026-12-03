@@ -5,10 +5,31 @@
     python app.py --port 9000 --films D:/Phim
 """
 import argparse, contextlib, io, json, mimetypes, os, sys, threading, traceback, urllib.parse, webbrowser
+
+# Mở bằng lối tắt (pythonw) thì không có cửa sổ dòng lệnh: ghi mọi thông báo và lỗi vào rocesFilm.log cạnh app.
+if sys.stdout is None or sys.stderr is None:
+    logFile = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rocesFilm.log"), "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or logFile
+    sys.stderr = sys.stderr or logFile
+
+
+def showFatal(text):
+    """Báo lỗi khởi động bằng hộp thoại trên Windows (khi không có cửa sổ dòng lệnh)."""
+    print(text, file=sys.stderr)
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, text[-1500:], "RocesFilm không mở được", 0x10)
+        except Exception:
+            pass
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import core, film, llm
+try:
+    import core, film, llm
+except Exception:
+    showFatal("Lỗi khi nạp app:\n" + traceback.format_exc())
+    raise
 
 here = core.here
 configPath = os.path.join(here, "config.json")
@@ -373,7 +394,8 @@ def main():
     os.makedirs(filmsDir, exist_ok=True)
     applyConfig(loadConfig())
     url = f"http://localhost:{a.port}"
-    print(f"RocesFilm đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
+    import datetime
+    print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] RocesFilm đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
     try:
         server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     except OSError:
@@ -387,4 +409,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        showFatal("RocesFilm gặp lỗi khi khởi động:\n" + traceback.format_exc() + "\nXem thêm trong rocesFilm.log")
+        raise

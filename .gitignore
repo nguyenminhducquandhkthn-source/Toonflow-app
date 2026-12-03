@@ -35,3 +35,4 @@ Thumbs.db
 tools/filmPipeline/phim/
 tools/filmPipeline/__pycache__/
 tools/filmPipeline/config.json
+tools/filmPipeline/rocesFilm.log
