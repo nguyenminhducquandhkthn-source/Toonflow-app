@@ -83,6 +83,12 @@ async function api(path, body) {
 const fileUrl = (p, dl) => `/api/film/${encodeURIComponent(cur)}/file?path=${encodeURIComponent(p)}${dl ? '&dl=1' : ''}`;
 function copy(text, btn) { navigator.clipboard.writeText(text).then(() => { if (btn) { const t = btn.textContent; btn.textContent = '✓ Đã copy'; setTimeout(() => btn.textContent = t, 1200); } }); }
 
+async function checkVersion() {
+  try { const v = await api('version');
+    if (v.stale && !$('#staleBar')) document.body.insertAdjacentHTML('afterbegin', '<div id="staleBar" style="background:#7c3aed;color:#fff;padding:8px 20px;text-align:center">Có bản RocesFilm mới trên máy. Hãy đóng cửa sổ đen “RocesFilm” rồi mở lại từ biểu tượng Desktop để dùng.</div>');
+  } catch {}
+}
+setInterval(checkVersion, 60000); checkVersion();
 async function loadFilms(select) {
   const films = await api('films');
   $('#film').innerHTML = films.map(f => `<option>${esc(f)}</option>`).join('') || '<option value="">(chưa có phim)</option>';

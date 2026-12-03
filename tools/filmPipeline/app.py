@@ -32,6 +32,9 @@ except Exception:
     raise
 
 here = core.here
+codeFiles = ["app.py", "core.py", "film.py", "llm.py", os.path.join("web", "index.html")]
+codeStamp = lambda: max(os.path.getmtime(os.path.join(here, f)) for f in codeFiles if os.path.exists(os.path.join(here, f)))
+startStamp = codeStamp()
 configPath = os.path.join(here, "config.json")
 filmsDir = os.path.join(here, "phim")
 job = {"running": False, "title": "", "log": "", "ok": None}
@@ -389,6 +392,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, testTool(p[1]))
         if p == ["auto-new"]:
             return self.send(200, {"started": True, "name": startNewAuto(self.body())})
+        if p == ["version"]:
+            return self.send(200, {"stale": codeStamp() > startStamp + 1})
         if p == ["job"]:
             return self.send(200, job)
         if len(p) >= 2 and p[0] == "film":
