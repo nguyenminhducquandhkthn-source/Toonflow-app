@@ -17,6 +17,11 @@ def kind(asset):
     t = (asset.get("type") or "").lower()
     if any(w in t for w in ("động vật", "con vật", "thú", "animal", "creature")):
         return "beast"
+    # nhân vật là con vật (vd sư tử cái ghi loại "Nhân vật"): nhận theo tên/mô tả
+    who = f"{asset.get('tag', '')} {asset.get('name', '')} {asset.get('anchor', '')[:120]}".lower()
+    if ("nhân" in t or "char" in t) and re.search(r"\b(lioness|lion|leoa|le[aã]o|tiger|horse|cavalo|dog|c[aã]o|wolf|lobo|bear|urso|eagle|[aá]guia|snake|serpente|bull|touro|"
+                 r"sư tử|ngựa|chó|sói|gấu|đại bàng|rắn|bò)\b", who):
+        return "beast"
     if "nhân" in t or "char" in t:
         return "char"
     if "bối" in t or "loc" in t or "cảnh" in t:
