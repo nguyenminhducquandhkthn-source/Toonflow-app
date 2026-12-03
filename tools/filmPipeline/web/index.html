@@ -3,12 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Xưởng phim AI</title>
+<title>RocesFilm</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/appleTouchIcon.png">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b0a1a">
+<meta name="color-scheme" content="dark">
 <style>
-:root{--bg:#f6f3ee;--card:#fff;--ink:#2b2118;--mute:#7a6d60;--line:#e5ddd2;--acc:#a0522d;--acc2:#3b2a1a;--ok:#2e7d4f;--warn:#b7791f;--bad:#b23b3b}
-@media (prefers-color-scheme:dark){:root{--bg:#18130f;--card:#221b16;--ink:#efe6da;--mute:#a89a8a;--line:#3a2f27;--acc:#d9875a;--acc2:#efe6da}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:5}
+:root{--bg:#0b0a1a;--card:#14122b;--ink:#ece9ff;--mute:#9a93c8;--line:#2a2552;--acc:#7c3aed;--acc2:#c4b5fd;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--link:#c4b5fd}
+body{background:radial-gradient(1200px 600px at 80% -10%,#1d1748 0,transparent 60%),var(--bg)}
+a{color:var(--link)}
+header h1{display:flex;align-items:center;gap:10px;letter-spacing:.3px}header h1 img{width:30px;height:30px;border-radius:8px}
+header h1 span{background:linear-gradient(90deg,#ede9fe,#a78bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
+.n{background:linear-gradient(135deg,#a78bfa,#6d28d9)!important;color:#fff!important}
+button.p{box-shadow:0 0 0 1px #8b5cf655,0 4px 14px #7c3aed44}
+*{box-sizing:border-box}body{margin:0;background-color:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:#0f0d22ee;backdrop-filter:blur(8px);position:sticky;top:0;z-index:5}
 header h1{font-size:18px;margin:0 12px 0 0}
 main{max-width:1100px;margin:0 auto;padding:16px}
 select,input,textarea,button{font:inherit;color:inherit}
@@ -22,7 +32,7 @@ button:disabled{opacity:.5;cursor:default}
 .card .sub{color:var(--mute);font-size:13px;margin:0 0 10px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--acc2);color:var(--bg);font-size:12px}
-.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:var(--line)}.dot.on{background:var(--ok)}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:var(--line)}.dot.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-top:1px solid var(--line);padding:6px;text-align:left;vertical-align:middle}
 th{color:var(--mute);font-weight:500}
 pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.45 ui-monospace,Consolas,monospace;max-height:420px;overflow:auto;margin:6px 0}
@@ -40,7 +50,7 @@ dialog::backdrop{background:#0007}
 </head>
 <body>
 <header>
-  <h1>🎬 Xưởng phim AI</h1>
+  <h1><img src="/icon.svg" alt=""><span>RocesFilm</span></h1>
   <select id="film" title="Chọn phim"></select>
   <button onclick="newFilm()">+ Phim mới</button>
   <span style="flex:1"></span>

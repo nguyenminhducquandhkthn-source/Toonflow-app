@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App tự động làm phim AI: giao diện web chạy trên máy, dùng filmPipeline làm lõi.
+"""RocesFilm: app tự động làm phim AI chạy trên máy, dùng filmPipeline làm lõi.
 
     python app.py            mở http://localhost:8765
     python app.py --port 9000 --films D:/Phim
@@ -273,6 +273,13 @@ class Handler(BaseHTTPRequestHandler):
         q = dict(urllib.parse.parse_qsl(u.query))
         if method == "GET" and u.path in ("/", "/index.html"):
             return self.send(200, open(os.path.join(here, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
+        if method == "GET" and u.path == "/manifest.json":
+            return self.send(200, {"name": "RocesFilm", "short_name": "RocesFilm", "start_url": "/", "display": "standalone",
+                                   "background_color": "#0b0a1a", "theme_color": "#0b0a1a",
+                                   "icons": [{"src": "/icon.png", "sizes": "256x256", "type": "image/png"}]})
+        if method == "GET" and u.path.strip("/") in ("icon.svg", "icon.png", "appleTouchIcon.png", "rocesFilm.ico"):
+            path = os.path.join(here, "web", u.path.strip("/"))
+            return self.send(200, open(path, "rb").read(), mimetypes.guess_type(path)[0] or "image/x-icon")
         if parts[0] != "api":
             return self.send(404, {"error": "not found"})
         p = parts[1:]
@@ -334,6 +341,27 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_one("POST")
 
 
+def openAppWindow(url):
+    """Mở như một app riêng (cửa sổ Edge/Chrome không thanh địa chỉ); không có thì mở trình duyệt mặc định."""
+    import shutil, subprocess
+    home = os.path.expanduser("~")
+    candidates = [
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        shutil.which("google-chrome") or "", shutil.which("chromium") or "", shutil.which("microsoft-edge") or "",
+    ]
+    for exe in candidates:
+        if exe and os.path.isfile(exe):
+            profile = os.path.join(home, ".rocesFilm", "window")
+            subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1320,900"])
+            return
+    webbrowser.open(url)
+
+
 def main():
     global filmsDir
     ap = argparse.ArgumentParser()
@@ -345,10 +373,17 @@ def main():
     os.makedirs(filmsDir, exist_ok=True)
     applyConfig(loadConfig())
     url = f"http://localhost:{a.port}"
-    print(f"App làm phim đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
+    print(f"RocesFilm đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    except OSError:
+        # RocesFilm đã chạy sẵn (bấm lối tắt lần 2): chỉ mở thêm cửa sổ.
+        if not a.no_browser:
+            openAppWindow(url)
+        return
     if not a.no_browser:
-        threading.Timer(1, lambda: webbrowser.open(url)).start()
-    ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+        threading.Timer(1, lambda: openAppWindow(url)).start()
+    server.serve_forever()
 
 
 if __name__ == "__main__":

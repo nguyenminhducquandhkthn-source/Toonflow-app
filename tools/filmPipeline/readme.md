@@ -5,9 +5,10 @@ Công cụ dòng lệnh Python, dùng lại cho mọi phim (60–150 phút): **n
 
 Cần Python 3.8+ và `pip install openpyxl`. Không cần SDK của Claude/Gemini.
 
-## App (giao diện web chạy trên máy)
+## App RocesFilm (chạy trên máy)
 
-Windows: bấm đúp `startApp.bat`. Mac/Linux: `./startApp.sh`. Hoặc `python app.py` → trình duyệt mở `http://localhost:8765`.
+Windows: bấm đúp `createShortcut.bat` một lần để tạo lối tắt **RocesFilm** có biểu tượng trên Desktop, sau đó mở app từ lối tắt đó (không hiện cửa sổ dòng lệnh). Hoặc bấm `startApp.bat`. Mac/Linux: `./startApp.sh`.
+App mở thành cửa sổ riêng bằng Edge/Chrome (chế độ app, không thanh địa chỉ), địa chỉ `http://localhost:8765`. Biểu tượng nằm ở `web/icon.svg`, `web/rocesFilm.ico`.
 
 - **🧰 Công cụ**: dán thông tin từng công cụ (lưu ở `config.json` trên máy, không đưa lên git):
   - Claude, Gemini, ElevenLabs: khóa API, model, nút **Kiểm tra khóa** (ElevenLabs liệt kê luôn voice_id trong tài khoản); voice_id người dẫn chuyện và `TAG=voice_id` cho nhân vật.
