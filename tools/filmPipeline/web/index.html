@@ -208,7 +208,7 @@ async function showScene(f, btn) {
 
 function ideaBox(ph) {
   return `<p class="sub">Ý tưởng / chủ đề muốn làm (để trống thì AI tự chọn theo thông tin kênh):</p>
-    <textarea id="idea" style="min-height:70px;font:inherit" placeholder="${ph}">${esc(st.idea || '')}</textarea>`;
+    <textarea id="idea" style="min-height:70px;font:inherit" placeholder="${ph}">${esc((st && st.idea) || '')}</textarea>`;
 }
 function researchDlg() {
   openDlg('AI tự nghiên cứu chủ đề', ideaBox('VD: Samson – người hùng bị phản bội, kể kiểu sử thi tối, 90 phút') +
@@ -216,14 +216,14 @@ function researchDlg() {
     () => run({action: 'airesearch', idea: $('#idea').value}));
 }
 async function autoDlg() {
-  if (!cur) return alert('Tạo hoặc chọn phim trước.');
-  if (!st || st.name !== cur) await render();
-  const done = Object.fromEntries((st.pipeline || []).map(p => [p.key, p.done]));
+  if (cur && (!st || st.name !== cur)) await render();
+  const done = cur ? Object.fromEntries((st.pipeline || []).map(p => [p.key, p.done])) : {};
   openDlg('▶ Chạy hết tự động', (done.research ? `<p class="sub">Đã có nghiên cứu. Ghi ý tưởng mới vào đây chỉ khi muốn nghiên cứu lại.</p><textarea id="idea" style="min-height:60px;font:inherit"></textarea>` : ideaBox('VD: Samson – người hùng bị phản bội, 90 phút')) +
     `<label class="ck"><input type="checkbox" id="pauseOutline" ${done.outline ? '' : 'checked'}> Dừng sau dàn ý để mình đọc, sửa rồi chạy tiếp</label>
      <label class="ck"><input type="checkbox" id="voiceOn"> Đọc thoại bằng ElevenLabs ở cuối (cần khóa và voice_id)</label>
      <p class="muted">Bước nào đã xong sẽ được bỏ qua, nên bấm lại để chạy tiếp. Tốn phí API của ${$('#api').value} theo độ dài phim.</p>`,
     () => run({action: 'auto', idea: $('#idea').value, pauseOutline: $('#pauseOutline').checked, voice: $('#voiceOn').checked}));
+  if (!cur) $('#dlgBody').insertAdjacentHTML('afterbegin', '<p class="sub">Chưa có phim: app sẽ tự tạo phim mới và đặt tên theo chủ đề AI chọn.</p>');
 }
 const stepKeys = ['research', 'outline', 'script', 'assets', 'breakdown', 'build', 'build', 'voice'];
 function markStep(log) {
@@ -232,6 +232,11 @@ function markStep(log) {
 }
 async function run(body) {
   body.api = $('#api').value;
+  if (!cur) {
+    if (body.action !== 'auto') return alert('Tạo hoặc chọn phim trước.');
+    try { const r = await api('auto-new', body); if (dlg.open) dlg.close(); await loadFilms(r.name); poll(); } catch (e) { alert(e.message); }
+    return;
+  }
   try { await api(`film/${encodeURIComponent(cur)}/run`, body); if (dlg.open) dlg.close(); poll(); } catch (e) { alert(e.message); }
 }
 async function poll() {
@@ -242,6 +247,7 @@ async function poll() {
     const pre = $('#logText'); pre.textContent = j.log; pre.scrollTop = pre.scrollHeight;
     $('#autoBtn').disabled = j.running;
     markStep(j.running ? j.log : '');
+    if (j.film && j.film !== cur && j.running === false) { await loadFilms(j.film); }
     if (!j.running) break;
     await new Promise(r => setTimeout(r, 1500));
   }

@@ -4,7 +4,7 @@
     python app.py            mở http://localhost:8765
     python app.py --port 9000 --films D:/Phim
 """
-import argparse, contextlib, io, json, mimetypes, os, sys, threading, traceback, urllib.parse, webbrowser
+import argparse, contextlib, datetime, io, json, mimetypes, os, re, sys, threading, traceback, unicodedata, urllib.parse, webbrowser
 
 # Mở bằng lối tắt (pythonw) thì không có cửa sổ dòng lệnh: ghi mọi thông báo và lỗi vào rocesFilm.log cạnh app.
 if sys.stdout is None or sys.stderr is None:
@@ -131,6 +131,8 @@ def testTool(tool):
 
 # ---------- trạng thái phim ----------
 def filmPath(name):
+    if not name or name in ("null", "undefined"):
+        raise ValueError("Chưa chọn phim. Bấm ▶ Chạy hết để tự tạo phim mới, hoặc “+ Phim mới”.")
     p = os.path.realpath(os.path.join(filmsDir, name))
     if not p.startswith(os.path.realpath(filmsDir) + os.sep):
         raise ValueError("Tên phim không hợp lệ")
@@ -189,11 +191,11 @@ def filmStatus(name):
 
 
 # ---------- chạy việc nền ----------
-def runJob(title, fn):
+def runJob(title, fn, film=None):
     with jobLock:
         if job["running"]:
             raise RuntimeError("Đang chạy một việc khác, chờ xong đã.")
-        job.update(running=True, title=title, log="", ok=None)
+        job.update(running=True, title=title, log="", ok=None, film=film)
 
     class Tee(io.TextIOBase):
         def write(self, s):
@@ -220,6 +222,45 @@ def runJob(title, fn):
 
 def ns(**kw):
     return argparse.Namespace(**kw)
+
+
+def slugName(text, limit=40):
+    """'Samson – người hùng bị phản bội' → 'SamsonNguoiHungBiPhanBoi' (tên thư mục không dấu)."""
+    t = unicodedata.normalize("NFD", (text or "").replace("đ", "d").replace("Đ", "D"))
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    words = re.findall(r"[A-Za-z0-9]+", t)
+    return "".join(w[:1].upper() + w[1:] for w in words)[:limit]
+
+
+def freeName(base):
+    name, i = base, 2
+    while os.path.exists(os.path.join(filmsDir, name)):
+        name, i = f"{base}{i}", i + 1
+    return name
+
+
+def startNewAuto(body):
+    """Chưa có phim: tạo phim mới, AI nghiên cứu chủ đề, đặt tên thư mục theo chủ đề rồi chạy hết."""
+    if job["running"]:
+        raise RuntimeError("Đang chạy một việc khác, chờ xong đã.")
+    api = body.get("api") or loadConfig().get("DEFAULT_API") or "claude"
+    idea = (body.get("idea") or "").strip() or None
+    tmp = freeName(slugName(idea) or datetime.datetime.now().strftime("PhimMoi_%Y%m%d_%H%M"))
+    core.newFilm(filmPath(tmp))
+
+    def work():
+        base = filmPath(job["film"])
+        r = film.cmdAiResearch(ns(folder=base, api=api, idea=idea))
+        topic = slugName(r.get("topic"))
+        if topic and topic != job["film"]:
+            name = freeName(topic)
+            os.rename(base, filmPath(name))
+            job["film"], base = name, filmPath(name)
+            print(f"Đặt tên phim theo chủ đề AI chọn: {name}")
+        film.cmdAuto(ns(folder=base, api=api, redo=False, idea=None,
+                        pause="outline" if body.get("pauseOutline") else "", voice=bool(body.get("voice"))))
+    runJob(f"Phim mới · Chạy hết · {api}", work, film=tmp)
+    return tmp
 
 
 def startAction(name, body):
@@ -337,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, publicConfig())
         if len(p) == 2 and p[0] == "test":
             return self.send(200, testTool(p[1]))
+        if p == ["auto-new"]:
+            return self.send(200, {"started": True, "name": startNewAuto(self.body())})
         if p == ["job"]:
             return self.send(200, job)
         if len(p) >= 2 and p[0] == "film":
