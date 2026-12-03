@@ -9,7 +9,7 @@
   python film.py prompt breakdown  phim/TenPhim kichBan/CH01.md
   python film.py ai <stage> phim/TenPhim <file> --api claude|gemini   gọi API thẳng, tự nhập vào Sheet
   python film.py airesearch phim/TenPhim --api gemini --idea "..."   AI tự tìm kiếm web để chọn chủ đề (thay vidIQ)
-  python film.py auto phim/TenPhim --api claude [--idea ...] [--pause outline] [--voice]
+  python film.py auto phim/TenPhim --api claude [--idea ...] [--pause outline] [--no-voice]
                                                           chạy cả quy trình: nghiên cứu → dàn ý → kịch bản → asset → micro-shot → xuất → giọng
   python film.py import phim/TenPhim aiOutput/CH01_breakdown.json     nhập JSON AI trả về vào film.xlsx
   python film.py check  phim/TenPhim                      kiểm tra quy tắc chống lặp, tag, thời lượng
@@ -230,8 +230,8 @@ def cmdAuto(a):
     step(7, T, "Xuất prompt Flow/Veo, CSV Canva, file thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
     step(8, T, "Giọng đọc ElevenLabs")
-    if not getattr(a, "voice", False):
-        print("Bỏ qua (không chọn đọc giọng).")
+    if getattr(a, "voice", True) is False:
+        print("Bỏ qua (đã tắt đọc giọng).")
     elif not os.environ.get("ELEVENLABS_API_KEY"):
         print("Bỏ qua: chưa có khóa ElevenLabs trong 🧰 Công cụ.")
     else:
@@ -302,7 +302,7 @@ def main():
             x.add_argument("--api", choices=["claude", "gemini"], default="claude")
     x = sp.add_parser("auto"); x.add_argument("folder"); x.add_argument("--api", choices=["claude", "gemini"], default="claude")
     x.add_argument("--redo", action="store_true"); x.add_argument("--idea"); x.add_argument("--pause", choices=["outline", ""], default="")
-    x.add_argument("--voice", action="store_true"); x.set_defaults(fn=cmdAuto)
+    x.add_argument("--no-voice", dest="voice", action="store_false"); x.set_defaults(fn=cmdAuto)
     x = sp.add_parser("airesearch"); x.add_argument("folder"); x.add_argument("--api", choices=["claude", "gemini"], default="gemini")
     x.add_argument("--idea"); x.set_defaults(fn=cmdAiResearch)
     x = sp.add_parser("research"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdResearch)

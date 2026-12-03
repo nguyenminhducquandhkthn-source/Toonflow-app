@@ -59,7 +59,7 @@ label.ck{display:flex;gap:8px;align-items:center;margin:6px 0}
   <span style="flex:1"></span>
   <label class="muted">AI:</label>
   <select id="api"><option value="claude">Claude</option><option value="gemini">Gemini</option></select>
-  <button class="p" id="autoBtn" onclick="autoDlg()">▶ Chạy hết tự động</button>
+  <button class="p" id="autoBtn" onclick="run({action:'auto'})" title="Một lần bấm: vidIQ/nghiên cứu → dàn ý → kịch bản → asset → micro-shot → xuất prompt → giọng đọc">▶ Chạy hết tự động</button>
   <button onclick="openSettings()">🧰 Công cụ</button>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>

@@ -270,7 +270,7 @@ def startNewAuto(body):
             job["film"], base = name, filmPath(name)
             print(f"Đặt tên phim theo chủ đề AI chọn: {name}")
         film.cmdAuto(ns(folder=base, api=api, redo=False, idea=None,
-                        pause="outline" if body.get("pauseOutline") else "", voice=bool(body.get("voice"))))
+                        pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True)))
     runJob(f"Phim mới · Chạy hết · {api}", work, film=tmp)
     return tmp
 
@@ -288,7 +288,7 @@ def startAction(name, body):
         runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(folder=base, api=api, redo=bool(body.get("redo")),
                                                              idea=(body.get("idea") or "").strip() or None,
                                                              pause="outline" if body.get("pauseOutline") else "",
-                                                             voice=bool(body.get("voice")))))
+                                                             voice=body.get("voice", True))))
     elif act == "airesearch":
         runJob(f"AI nghiên cứu web · {api}", lambda: film.cmdAiResearch(ns(folder=base, api=api, idea=(body.get("idea") or "").strip() or None)))
     elif act == "check":
