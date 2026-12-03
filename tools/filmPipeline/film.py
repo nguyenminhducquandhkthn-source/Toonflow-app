@@ -14,11 +14,12 @@
   python film.py import phim/TenPhim aiOutput/CH01_breakdown.json     nhập JSON AI trả về vào film.xlsx
   python film.py check  phim/TenPhim                      kiểm tra quy tắc chống lặp, tag, thời lượng
   python film.py build  phim/TenPhim                      xuất prompt Flow/Veo, CSV Canva, file thoại, báo cáo
+  python film.py video  phim/TenPhim [--mode ch1|all]     tạo video từng clip bằng Gemini Omni Flash
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
 import argparse, csv, datetime, json, os, re, sys, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import core, llm
+import core, llm, video
 
 stageDir = os.path.join(core.here, "stagePrompts")
 
@@ -195,7 +196,7 @@ def cmdAuto(a):
     base = folderOf(a.folder)
     kb = os.path.join(base, "kichBan")
     brief = os.path.join(base, "research", "brief.md")
-    T = 8
+    T = 9
     step(1, T, "Nghiên cứu chủ đề")
     if getattr(a, "idea", None) or not os.path.exists(brief):
         cmdAiResearch(a)
@@ -229,14 +230,16 @@ def cmdAuto(a):
     cmdCheck(argparse.Namespace(folder=a.folder))
     step(7, T, "Xuất prompt Flow/Veo, CSV Canva, file thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
-    step(8, T, "Giọng đọc ElevenLabs")
+    step(8, T, "Tạo video từng clip (Gemini Omni Flash)")
+    video.makeVideos(os.path.join(base, "output"))
+    step(9, T, "Giọng đọc ElevenLabs")
     if getattr(a, "voice", True) is False:
         print("Bỏ qua (đã tắt đọc giọng).")
     elif not os.environ.get("ELEVENLABS_API_KEY"):
         print("Bỏ qua: chưa có khóa ElevenLabs trong 🧰 Công cụ.")
     else:
         cmdVoice(a)
-    print("\n✅ XONG. Prompt ở output/flow/, CSV Canva ở output/canva_bulk_create.csv.")
+    print("\n✅ XONG. Video ở output/video/, prompt ở output/flow/, CSV Canva ở output/canva_bulk_create.csv.")
 
 
 def doImport(folder, data):
@@ -310,6 +313,8 @@ def main():
     x = sp.add_parser("check"); x.add_argument("folder"); x.set_defaults(fn=cmdCheck)
     x = sp.add_parser("build"); x.add_argument("folder"); x.add_argument("--out"); x.set_defaults(fn=cmdBuild)
     x = sp.add_parser("voice"); x.add_argument("folder"); x.set_defaults(fn=cmdVoice)
+    x = sp.add_parser("video"); x.add_argument("folder"); x.add_argument("--mode", choices=["ch1", "all"], default=None)
+    x.set_defaults(fn=lambda a: video.makeVideos(os.path.join(folderOf(a.folder), "output"), a.mode))
     a = p.parse_args()
     a.fn(a)
 

@@ -443,6 +443,13 @@ def build(xlsxPath, outDir):
                 flowAll.append((s["id"], comp.video(s)))
         open(os.path.join(outDir, "flow", f"{sid}.txt"), "w", encoding="utf-8").write("\n".join(lines))
 
+    clipList = []
+    for cid, prompt in flowAll:
+        sid = cid if cid in byScene else cid.rsplit("-", 1)[0]
+        sh = byScene[sid] if cid == sid else [x for x in byScene[sid] if x["id"] == cid]
+        clipList.append(dict(id=cid, scene=sid, chapter=comp.sceneById.get(sid, {}).get("chapter", ""),
+                             seconds=round(sum(x["end"] - x["start"] for x in sh), 2), prompt=prompt))
+    json.dump(clipList, open(os.path.join(outDir, "clips.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     with open(os.path.join(outDir, "video_prompts.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(p for _, p in flowAll) + "\n")
     with open(os.path.join(outDir, "image_prompts.txt"), "w", encoding="utf-8") as f:

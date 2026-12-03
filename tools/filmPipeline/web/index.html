@@ -156,7 +156,15 @@ async function render() {
     ${st.flow.length ? `<h3 style="font-size:15px;margin:14px 0 6px">Prompt Flow theo cảnh</h3><div class="row tabs">${st.flow.map(f => `<button onclick="showScene('${f}', this)">${esc(f.replace('.txt',''))}</button>`).join('')}</div><div id="scene"></div>` : ''}
   </div>
 
-  <div class="card"><h2><span class="n">5</span>Giọng đọc (ElevenLabs)</h2>
+  <div class="card"><h2><span class="n">5</span>Video tự động (Gemini Omni Flash)</h2>
+    <p class="sub">Tạo từng clip từ prompt đã xuất, có âm thanh, lưu ở output/video/. Veo trên Gemini API đã ngừng nên app dùng Omni Flash bằng khóa Gemini (720p khoảng 0,07 USD/giây). Chỉnh chế độ, độ phân giải, giới hạn USD trong <a href="#" onclick="openSettings('video');return false">🧰 Công cụ</a>.</p>
+    <div class="row"><button class="p" onclick="run({action:'video', mode:'ch1'})" ${st.outputs.includes('clips.json')?'':'disabled'}>🎬 Thử chương đầu</button>
+    <button onclick="if(confirm('Tạo video cả phim? Tốn phí Gemini theo số giây (phim 90 phút ở 720p khoảng 380 USD), dừng khi chạm giới hạn USD mỗi lần chạy.')) run({action:'video', mode:'all'})" ${st.outputs.includes('clips.json')?'':'disabled'}>🎬 Cả phim</button>
+    <span class="muted">${(st.videos||[]).length} clip mp4</span></div>
+    ${(st.videos||[]).length ? `<details><summary>Xem clip</summary>${st.videos.slice(0, 60).map(v => `<div class="row"><span style="min-width:120px">${esc(v)}</span><video controls preload="none" width="320" src="${fileUrl('output/video/'+v)}"></video></div>`).join('')}</details>` : ''}
+  </div>
+
+  <div class="card"><h2><span class="n">6</span>Giọng đọc (ElevenLabs)</h2>
     <p class="sub">Đọc thoại và lời dẫn thành file mp3, đặt tên theo thứ tự thời gian. Cần khóa ElevenLabs và voice_id: nhập trong 🧰 Công cụ › ElevenLabs, hoặc cột voice_id của tab ASSET_BIBLE.</p>
     <div class="row"><button class="p" onclick="run({action:'voice'})" ${st.outputs.includes('voice_lines.csv')?'':'disabled'}>🔊 Đọc thoại</button>
     <span class="muted">${st.audio.length} file mp3</span></div>
@@ -233,7 +241,7 @@ async function autoDlg() {
     () => run({action: 'auto', idea: $('#idea').value, pauseOutline: $('#pauseOutline').checked, voice: $('#voiceOn').checked}));
   if (!cur) $('#dlgBody').insertAdjacentHTML('afterbegin', '<p class="sub">Chưa có phim: app sẽ tự tạo phim mới và đặt tên theo chủ đề AI chọn.</p>');
 }
-const stepKeys = ['research', 'outline', 'script', 'assets', 'breakdown', 'build', 'build', 'voice'];
+const stepKeys = ['research', 'outline', 'script', 'assets', 'breakdown', 'build', 'build', 'video', 'voice'];
 function markStep(log) {
   const m = [...log.matchAll(/\[BƯỚC (\d+)\/\d+\]/g)].pop();
   document.querySelectorAll('#pipe span').forEach(e => e.classList.toggle('now', !!m && e.dataset.k === stepKeys[m[1] - 1]));

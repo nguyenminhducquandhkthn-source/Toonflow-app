@@ -65,6 +65,12 @@ toolSchema = [
         {"key": "VIDIQ_CREDITS_PER_RUN", "label": "Credit tối đa mỗi lần nghiên cứu", "ph": "30"},
         {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống, cách nhau dấu phẩy", "ph": "biblical epic full movie, phim kinh thánh"},
         {"key": "VIDIQ_COMPETITORS", "label": "Kênh đối thủ theo dõi, cách nhau dấu phẩy", "ph": "@kenh1, @kenh2"}]},
+    {"id": "video", "name": "Tạo video tự động (Gemini Omni Flash)", "link": "https://aistudio.google.com/apikey", "fields": [
+        {"key": "VIDEO_MODE", "label": "Tạo video: ch1 = thử chương đầu, all = cả phim, off = tắt", "ph": "ch1"},
+        {"key": "VIDEO_RESOLUTION", "label": "Độ phân giải (360p ≈0,02 / 720p ≈0,07 / 1080p ≈0,10 USD mỗi giây)", "ph": "720p"},
+        {"key": "VIDEO_MAX_USD", "label": "Giới hạn chi mỗi lần chạy (USD)", "ph": "40"},
+        {"key": "VIDEO_PARALLEL", "label": "Số clip tạo cùng lúc", "ph": "3"},
+        {"key": "OMNI_MODEL", "label": "Model", "ph": "gemini-omni-1.2-flash"}]},
     {"id": "flow", "name": "Google Flow / Veo", "link": "https://labs.google/fx/tools/flow", "fields": [
         {"key": "FLOW_ACCOUNT", "label": "Tài khoản Google dùng Flow"},
         {"key": "FLOW_MODEL", "label": "Model video", "ph": "Veo 3.1 - Quality"},
@@ -188,6 +194,7 @@ def filmStatus(name):
     pipeline = [("research", "Nghiên cứu", os.path.exists(brief)), ("outline", "Dàn ý", any(c.get("outline") for c in ch)),
                 ("script", "Kịch bản", has("script")), ("assets", "Asset Bible", has("assets")),
                 ("breakdown", "Micro-shot", has("breakdown")), ("build", "Xuất prompt", "prompts.csv" in outputs),
+                ("video", "Video", bool(listDir(os.path.join(out, "video"), ".mp4"))),
                 ("voice", "Giọng đọc", bool(audio))]
     return dict(
         name=name, summary=summary,
@@ -199,6 +206,7 @@ def filmStatus(name):
         flow=listDir(os.path.join(out, "flow"), ".txt"),
         outputs=outputs,
         audio=audio,
+        videos=listDir(os.path.join(out, "video"), ".mp4"),
     )
 
 
@@ -295,6 +303,10 @@ def startAction(name, body):
         runJob("Kiểm tra quy tắc", lambda: film.cmdCheck(ns(folder=base)))
     elif act == "build":
         runJob("Xuất prompt và file", lambda: film.cmdBuild(ns(folder=base, out=None)))
+    elif act == "video":
+        import video
+        mode = body.get("mode")
+        runJob("Tạo video (Gemini Omni Flash)", lambda: video.makeVideos(os.path.join(base, "output"), mode))
     elif act == "voice":
         runJob("Đọc thoại ElevenLabs", lambda: film.cmdVoice(ns(folder=base)))
     else:
