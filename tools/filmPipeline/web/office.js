@@ -1,5 +1,6 @@
 // Văn phòng 3D của RocesFilm: mỗi phòng ban một nhân viên AI ngồi máy tính.
-// Đang làm: gõ phím, màn hình chạy chữ. Xong mỗi bước: người đưa hồ sơ sang Phòng Duyệt, đóng dấu ĐẠT / CHƯA ĐẠT rồi mang về.
+// Đang làm: gõ phím, màn hình chạy chữ. Xong mỗi bước: nhân viên đứng dậy mang hồ sơ sang Phòng Duyệt, đóng dấu ĐẠT / CHƯA ĐẠT;
+// chưa đạt thì người duyệt mang hồ sơ “cần sửa” trả về tận bàn. Có phòng nghỉ, nhãn trạng thái trên đầu, bảng đếm và thông báo nổi.
 import * as THREE from 'three';
 import { OrbitControls } from '/vendor/OrbitControls.js';
 
@@ -13,6 +14,8 @@ const ROOMS = {
   camera: [-12, 7.5], sound: [-4, 7.5], edit: [4, 7.5], publish: [12, 7.5],
   director: [-22, 0], review: [0, 0],
 };
+const LOUNGE = [20.5, 7.5];
+const BAD = ['lỗi', 'chờ bạn', 'chặn'];
 const ROOM_W = 7, ROOM_D = 6;
 const SKIN = [0xf1c27d, 0xe0ac69, 0xc68642, 0xffdbac, 0x8d5524];
 
@@ -29,9 +32,9 @@ export function createOffice(container, onPick) {
   scene.background = new THREE.Color(0x0b0a1a);
   scene.fog = new THREE.Fog(0x0b0a1a, 60, 110);
   const camera = new THREE.PerspectiveCamera(42, W() / H(), 0.1, 300);
-  camera.position.set(-4, 21, 25);
+  camera.position.set(-1, 23, 27);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(-4, 0, 2);
+  controls.target.set(-1, 0, 2);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.45;
   controls.minDistance = 10; controls.maxDistance = 75;
@@ -91,13 +94,33 @@ export function createOffice(container, onPick) {
     return s;
   }
 
-  function person(shirt, skin, seated = true) {
+  function textSprite(w, h) {
+    const c = tex(256, Math.round(256 * h / w)), t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false }));
+    s.scale.set(w, h, 1);
+    let last = '';
+    s.userData.set = (text, bg, fg = '#fff') => {
+      s.visible = !!text;
+      if (!text || text + bg === last) return;
+      last = text + bg;
+      const g = c.getContext('2d');
+      g.clearRect(0, 0, c.width, c.height);
+      if (bg !== 'transparent') { g.fillStyle = bg; g.beginPath(); g.roundRect(4, 4, c.width - 8, c.height - 8, c.height / 2 - 4); g.fill(); }
+      g.fillStyle = fg; g.font = `bold ${Math.round(c.height * 0.5)}px system-ui, Segoe UI, sans-serif`;
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, c.width / 2, c.height / 2 + 2);
+      t.needsUpdate = true;
+    };
+    return s;
+  }
+
+  function person(shirt, skin, seated = true, hairColor = 0x1c1917) {
     const p = new THREE.Group(), m = mat(shirt), sk = mat(skin), pants = mat(0x1f2937);
     const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.75, 14), m);
     torso.position.y = seated ? 0.98 : 1.18; torso.castShadow = true; p.add(torso);
     const head = new THREE.Group(); head.position.y = seated ? 1.6 : 1.8; p.add(head);
     const skull = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 14), sk); skull.castShadow = true; head.add(skull);
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.255, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x1c1917));
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.255, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), mat(hairColor));
     hair.rotation.x = -0.25; head.add(hair);
     const arms = [];
     for (const sx of [-1, 1]) {
@@ -180,6 +203,10 @@ export function createOffice(container, onPick) {
     chair.add(box(0.08, 0.5, 0.08, metal, 0, 0.25, 0));
     const who = person(color, SKIN[Object.keys(ROOMS).indexOf(key) % SKIN.length]);
     who.rotation.y = Math.PI; chair.add(who); who.position.set(0, 0, 0.02);
+    // nhãn trạng thái trên đầu + “z Z” khi rảnh
+    const bubble = textSprite(1.9, 0.48); bubble.position.set(0, 2.45, 0); who.add(bubble);
+    const zz = textSprite(0.9, 0.45); zz.position.set(0.45, 2.1, 0); who.add(zz);
+    zz.userData.set('z Z', 'transparent', '#c4b5fd');
     // đèn trạng thái + bảng tên
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), new THREE.MeshBasicMaterial({ color: 0x64748b }));
     lamp.position.set(isReview ? 3.4 : w / 2 - 0.5, 1.6, isReview ? -1.2 : 0); g.add(lamp);
@@ -205,12 +232,54 @@ export function createOffice(container, onPick) {
       tv.position.set(0, 2.4, -d / 2 + 0.1); g.add(tv);
       rooms.directorWall = wall;
     }
-    rooms[key] = { g, who, scr, screenLight, lamp, tag, color, status: 'chờ', task: '', pct: 0, seed: Math.random() * 100, lines: [], meta, desk };
+    rooms[key] = { g, who, scr, screenLight, lamp, tag, color, status: 'chờ', task: '', pct: 0, seed: Math.random() * 100, lines: [], meta, desk, bubble, zz, away: 0, redo: 0 };
   }
 
-  // ---------- người đưa hồ sơ sang Phòng Duyệt ----------
+  // ---------- phòng nghỉ ----------
+  {
+    const [x, z] = LOUNGE, g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+    g.add(box(7, 0.05, 6, mat(0x7c3aed, { roughness: 0.9, transparent: true, opacity: 0.22 }), 0, 0.03, 0));
+    const sofa = mat(0x4c1d95);
+    g.add(box(3.2, 0.45, 1, sofa, 0, 0.3, 2)); g.add(box(3.2, 0.8, 0.3, sofa, 0, 0.6, 2.45));
+    for (const sx of [-1, 1]) g.add(box(0.3, 0.6, 1, sofa, sx * 1.6, 0.4, 2));
+    g.add(box(1.6, 0.06, 0.8, mat(0x6b4f3a), 0, 0.45, 0.6));
+    for (const lx of [-0.7, 0.7]) g.add(box(0.06, 0.45, 0.06, mat(0x334155), lx, 0.22, 0.6));
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.07, 0.14, 12), mat(0xffffff)); cup.position.set(0.3, 0.55, 0.6); g.add(cup);
+    // máy pha cà phê
+    g.add(box(1.2, 0.9, 0.6, mat(0x3f3a6b), 2.6, 0.45, -2.3));
+    g.add(box(0.5, 0.6, 0.4, mat(0x111827, { metalness: 0.6 }), 2.6, 1.2, -2.3));
+    const cl = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0x22c55e })); cl.position.set(2.75, 1.35, -2.09); g.add(cl);
+    const pot = new THREE.Group(); pot.position.set(-2.9, 0, -2.4); g.add(pot);
+    pot.add(box(0.5, 0.5, 0.5, mat(0x78350f), 0, 0.25, 0));
+    const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(0.6, 0), mat(0x16a34a, { flatShading: true })); leaf.position.y = 1; leaf.castShadow = true; pot.add(leaf);
+    const lt = label('☕ Phòng nghỉ', 'thư giãn giữa các ca', 0x7c3aed); lt.position.set(0, 2.0, -3.2); g.add(lt);
+  }
+
+  // ---------- bảng đếm + thông báo nổi ----------
+  if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
+  const hud = document.createElement('div');
+  hud.style.cssText = 'position:absolute;right:12px;top:12px;background:rgba(15,13,35,.82);border:1px solid #3b3566;border-radius:10px;padding:8px 12px;font:13px system-ui,Segoe UI,sans-serif;color:#e9e5ff;pointer-events:none;line-height:1.6';
+  container.appendChild(hud);
+  const toast = document.createElement('div');
+  toast.style.cssText = 'position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(30,27,75,.92);border:1px solid #a78bfa;border-radius:10px;padding:8px 14px;font:14px system-ui,Segoe UI,sans-serif;color:#fff;pointer-events:none;opacity:0;transition:opacity .4s;white-space:nowrap';
+  container.appendChild(toast);
+  let toastT = null;
+  function say(text) {
+    toast.textContent = text; toast.style.opacity = 1;
+    clearTimeout(toastT); toastT = setTimeout(() => toast.style.opacity = 0, 3500);
+  }
+  const dot = c => `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${c};margin:0 4px 0 10px"></span>`;
+  function drawHud() {
+    const busy = Object.keys(ROOMS).filter(k => rooms[k] && rooms[k].status === 'đang làm').length;
+    hud.innerHTML = `<b>${busy ? '⌨ ' + busy + ' phòng đang làm việc' : '☕ Chưa phòng nào làm'}</b> · ${new Date().toLocaleTimeString('vi-VN')}<br>`
+      + dot('#a78bfa') + 'đang làm' + dot('#22c55e') + 'xong' + dot('#64748b') + 'chờ việc' + dot('#ef4444') + 'lỗi / chờ bạn';
+  }
+  const nameOf = k => rooms[k] ? `${rooms[k].meta.emoji} ${rooms[k].meta.name}` : k;
+
+  // ---------- người đi lại: nộp hồ sơ sang Phòng Duyệt, người duyệt trả hồ sơ cần sửa ----------
   const couriers = [];
   const queue = [];
+  const reviewSpot = new THREE.Vector3(0, 0, 1.35);
   function doorOf(key) {
     const [x, z] = ROOMS[key];
     if (key === 'director') return new THREE.Vector3(x + 3.6, 0, z + 2);
@@ -221,34 +290,82 @@ export function createOffice(container, onPick) {
     p.x += 1.3;
     return p;
   }
+  function route(key) {
+    const door = doorOf(key);
+    const hall = key === 'director' ? new THREE.Vector3(-6, 0, 1.35) : new THREE.Vector3(door.x, 0, Math.sign(ROOMS[key][1] || 1) * 1.0 + 0.35);
+    return [deskOf(key), door, hall, reviewSpot];
+  }
+  const busyWith = (key, kind) => queue.concat(couriers).some(c => c.key === key && c.kind === kind);
   function sendToReview(key, ok, text) {
     if (!rooms[key]) key = 'director';
-    if (queue.length > 3) queue.shift();
-    queue.push({ key, ok, text });
+    if (busyWith(key, 'deliver')) return;
+    if (queue.length > 4) queue.shift();
+    queue.push({ key, ok, text, kind: 'deliver' });
+  }
+  const lastFix = {};
+  function returnFix(key) {
+    if (!rooms[key] || busyWith(key, 'fix') || Date.now() - (lastFix[key] || 0) < 15000) return;
+    lastFix[key] = Date.now();
+    if (queue.length > 4) queue.shift();
+    queue.push({ key, kind: 'fix' });
   }
   function startCourier() {
-    if (couriers.length >= 2 || !queue.length) return;
-    const { key, ok, text } = queue.shift();
-    const r = rooms[key];
-    const p = person(r.color, 0xffdbac, false); scene.add(p);
-    const folder = box(0.42, 0.06, 0.32, mat(0xfde68a), 0, 1.25, 0.32); p.add(folder);
-    const reviewSpot = new THREE.Vector3(0, 0, 1.35);
-    const path = [deskOf(key), doorOf(key), new THREE.Vector3(doorOf(key).x, 0, Math.sign(ROOMS[key][1] || 1) * 1.0 + 0.35), reviewSpot];
-    if (key === 'director') path.splice(2, 1, new THREE.Vector3(-6, 0, 1.35));
+    if (couriers.length >= 3 || !queue.length) return;
+    const job = queue[0];
+    // người duyệt chỉ đi một chuyến một lúc
+    if (job.kind === 'fix' && couriers.some(c => c.kind === 'fix')) return;
+    queue.shift();
+    const { key, kind } = job;
+    const r = rooms[key], rv = rooms.review;
+    let p, folder, path;
+    if (kind === 'deliver') {
+      // chính nhân viên của phòng đứng dậy mang hồ sơ đi
+      p = person(r.color, SKIN[Object.keys(ROOMS).indexOf(key) % SKIN.length], false);
+      folder = box(0.42, 0.06, 0.32, mat(0xfde68a), 0, 1.25, 0.32);
+      path = route(key);
+      r.away++;
+      say(`${nameOf(key)} nộp kết quả cho 🕵️ Phòng Duyệt`);
+    } else {
+      // người duyệt (tóc bạc) mang hồ sơ “cần sửa” về tận bàn
+      p = person(COLORS.review, 0xffdbac, false, 0xd1d5db);
+      folder = box(0.42, 0.06, 0.32, mat(0xef4444, { emissive: 0x7f1d1d }), 0, 1.25, 0.32);
+      path = route(key).reverse();
+      path[0] = rv ? deskOf('review') : reviewSpot;
+      if (rv) rv.away++;
+      say(`🕵️ Phòng Duyệt trả ${nameOf(key)}: cần sửa`);
+    }
+    p.add(folder); scene.add(p);
+    const bub = textSprite(1.9, 0.42); bub.position.y = 2.55; p.add(bub);
+    bub.userData.set(kind === 'deliver' ? '📄 Nộp Phòng Duyệt' : '📄 Cần sửa', kind === 'deliver' ? 'rgba(161,98,7,.9)' : 'rgba(185,28,28,.9)');
     p.position.copy(path[0]);
-    couriers.push({ p, folder, path, i: 1, phase: 'go', ok, key, wait: 0, text });
+    couriers.push({ ...job, p, folder, bub, path, i: 1, phase: 'go', wait: 0 });
+  }
+  function finish(c) {
+    scene.remove(c.p); couriers.splice(couriers.indexOf(c), 1);
+    const r = rooms[c.kind === 'deliver' ? c.key : 'review'];
+    if (r) r.away = Math.max(0, r.away - 1);
   }
   function stepCourier(c, dt, t) {
     const speed = 5.5;
-    if (c.phase === 'stamp') {
+    if (c.phase === 'stamp' || c.phase === 'hand') {
       c.wait -= dt;
       const st = rooms.reviewStamp;
-      if (st) st.position.y = 0.86 + Math.max(0, Math.sin((1.4 - c.wait) * 9)) * 0.25;
-      if (c.wait <= 0) {
+      if (c.phase === 'stamp' && st) st.position.y = 0.86 + Math.max(0, Math.sin((1.4 - c.wait) * 9)) * 0.25;
+      c.p.userData.legs[0].rotation.x = c.p.userData.legs[1].rotation.x = 0;
+      if (c.wait > 0) return;
+      if (c.phase === 'stamp') {
         c.folder.material = mat(c.ok ? 0x22c55e : 0xef4444, { emissive: c.ok ? 0x14532d : 0x7f1d1d });
         flash(c.ok);
-        c.phase = 'back'; c.path = c.path.slice().reverse(); c.i = 1;
+        if (c.ok) { say(`✅ Phòng Duyệt: ${nameOf(c.key)} ĐẠT`); c.bub.userData.set('✔ ĐẠT', 'rgba(21,128,61,.9)'); }
+        else {
+          // nộp lại hồ sơ cho người duyệt, người duyệt sẽ mang bản “cần sửa” về
+          c.folder.visible = false; c.bub.userData.set('');
+          lastFix[c.key] = 0; returnFix(c.key);
+        }
+      } else {
+        c.folder.visible = false; c.bub.userData.set('');
       }
+      c.phase = 'back'; c.path = c.path.slice().reverse(); c.i = 1;
       return;
     }
     const target = c.path[c.i];
@@ -257,8 +374,8 @@ export function createOffice(container, onPick) {
     if (len < 0.08) {
       c.i++;
       if (c.i >= c.path.length) {
-        if (c.phase === 'go') { c.phase = 'stamp'; c.wait = 1.4; return; }
-        scene.remove(c.p); couriers.splice(couriers.indexOf(c), 1); return;
+        if (c.phase === 'go') { c.phase = c.kind === 'deliver' ? 'stamp' : 'hand'; c.wait = c.kind === 'deliver' ? 1.4 : 1.0; return; }
+        finish(c); return;
       }
       return;
     }
@@ -267,7 +384,8 @@ export function createOffice(container, onPick) {
     c.p.rotation.y = Math.atan2(d.x, d.z);
     const s = Math.sin(t * 12) * 0.6;
     c.p.userData.legs[0].rotation.x = s; c.p.userData.legs[1].rotation.x = -s;
-    c.p.userData.arms[0].rotation.x = -0.9; c.p.userData.arms[1].rotation.x = -0.9;
+    const carry = c.folder.visible;
+    c.p.userData.arms[0].rotation.x = carry ? -0.9 : -s * 0.6; c.p.userData.arms[1].rotation.x = carry ? -0.9 : s * 0.6;
   }
   let flashT = 0, flashOk = true;
   const flashLight = new THREE.PointLight(0x22c55e, 0, 9); flashLight.position.set(0, 3, 0); scene.add(flashLight);
@@ -325,12 +443,22 @@ export function createOffice(container, onPick) {
   }
 
   // ---------- cập nhật từ app ----------
-  let lastReviewLog = null;
+  let lastReviewLog = null, primed = false;
+  const BUBBLE = { 'đang làm': 'rgba(109,40,217,.92)', 'xong': 'rgba(21,128,61,.92)', 'lỗi': 'rgba(185,28,28,.92)', 'chờ bạn': 'rgba(161,98,7,.92)', 'chặn': 'rgba(161,98,7,.92)' };
   function update(meta, state) {
     for (const m of meta) if (!rooms[m.key] && ROOMS[m.key]) makeRoom(m.key, m);
     for (const m of meta) {
       const r = rooms[m.key]; if (!r) continue;
       const s = state[m.key] || { status: 'chờ', task: '' };
+      const redo = Number(s.redo) || 0;
+      // lần đầu chỉ ghi nhận trạng thái, không diễn lại lịch sử
+      if (primed && m.key !== 'review' && m.key !== 'director') {
+        if (r.status === 'đang làm' && s.status === 'xong') sendToReview(m.key, true, '');
+        if (redo > r.redo) returnFix(m.key);
+      }
+      r.redo = redo;
+      const xy = s.total ? ` ${s.done}/${s.total}` : '';
+      r.bubble.userData.set({ 'đang làm': '⌨ Đang làm' + xy, 'xong': '✔ Xong', 'lỗi': '⚠ Lỗi', 'chờ bạn': '✋ Chờ bạn', 'chặn': '⛔ Bị chặn' }[s.status] || '', BUBBLE[s.status]);
       r.status = s.status; r.task = s.task || ''; r.pct = s.total ? s.done / s.total : (s.status === 'xong' ? 1 : 0);
       const sub = s.status === 'đang làm' ? (s.task || 'đang làm') : s.status + (s.total ? ` · ${s.done}/${s.total}` : '') + (s.redo ? ` · sửa ${s.redo} lần` : '');
       const col = s.status === 'xong' ? 0x22c55e : ['lỗi', 'chờ bạn', 'chặn'].includes(s.status) ? 0xef4444 : r.color;
@@ -350,6 +478,8 @@ export function createOffice(container, onPick) {
       }
       if (log.length) lastReviewLog = log[log.length - 1];
     }
+    primed = true;
+    drawHud();
   }
 
   // ---------- chọn phòng ----------
@@ -367,7 +497,7 @@ export function createOffice(container, onPick) {
 
   // ---------- vòng vẽ ----------
   const clock = new THREE.Clock();
-  let screenTick = 0, alive = true;
+  let screenTick = 0, hudTick = 0, alive = true;
   function frame() {
     if (!alive) return;
     requestAnimationFrame(frame);
@@ -377,6 +507,11 @@ export function createOffice(container, onPick) {
     for (const k in ROOMS) {
       const r = rooms[k]; if (!r) continue;
       const u = r.who.userData, work = r.status === 'đang làm';
+      r.who.visible = r.away === 0;
+      r.zz.visible = r.status === 'chờ' && k !== 'review';
+      if (r.zz.visible) { r.zz.position.y = 2.1 + (t * 0.4 + r.seed) % 1 * 0.5; r.zz.material.opacity = 1 - (t * 0.4 + r.seed) % 1; }
+      // phòng đang làm: sàn sáng nhịp nhàng
+      r.g.children[0].material.opacity = work ? 0.3 + Math.sin(t * 3) * 0.12 : 0.28;
       if (work) {
         u.arms[0].rotation.x = -1.15 + Math.sin(t * 22 + r.seed) * 0.12;
         u.arms[1].rotation.x = -1.15 + Math.sin(t * 22 + r.seed + 1.7) * 0.12;
@@ -402,6 +537,7 @@ export function createOffice(container, onPick) {
       dir.who.userData.head.rotation.y = busy ? Math.sin(t * 0.6) * 0.6 : 0;
     }
     if (redraw) { drawWall(t); screenTick = 0; }
+    if ((hudTick += dt) > 1) { drawHud(); hudTick = 0; }
     startCourier();
     for (const c of couriers.slice()) stepCourier(c, dt, t);
     if (flashT > 0) { flashT -= dt; flashLight.intensity = Math.max(0, flashT) * 40; }
@@ -412,7 +548,7 @@ export function createOffice(container, onPick) {
   const ro = new ResizeObserver(() => { renderer.setSize(W(), H()); camera.aspect = W() / H(); camera.updateProjectionMatrix(); });
   ro.observe(container);
   return {
-    update, sendToReview,
-    destroy() { alive = false; ro.disconnect(); renderer.dispose(); container.innerHTML = ''; },
+    update, sendToReview, returnFix,
+    destroy() { alive = false; clearTimeout(toastT); ro.disconnect(); renderer.dispose(); container.innerHTML = ''; },
   };
 }
