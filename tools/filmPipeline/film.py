@@ -375,9 +375,8 @@ def runTeam(a, B):
         needGflow()
         filmNow = loadF()
         picks = art.pickRefs(filmNow)
-        kindName = {"char": "nhân vật", "loc": "bối cảnh", "prop": "đồ vật"}
-        B.say("art", f"Vẽ ảnh tham chiếu: {sum(k == 'char' for _, k, _ in picks)} nhân vật, {sum(k == 'loc' for _, k, _ in picks)} bối cảnh, "
-                     f"{sum(k == 'prop' for _, k, _ in picks)} đồ vật")
+        kindName = {"char": "nhân vật", "beast": "con vật", "loc": "bối cảnh", "prop": "đồ vật"}
+        B.say("art", "Vẽ ảnh tham chiếu: " + ", ".join(f"{sum(k == x for _, k, _ in picks)} {kindName[x]}" for x in kindName))
         for n, (tag, k, uses) in enumerate(picks, 1):
             B.set("art", done=n - 1, total=len(picks))
             dst, asset = art.refPath(out, tag), filmNow["assets"][tag]

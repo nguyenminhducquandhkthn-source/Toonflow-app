@@ -15,6 +15,8 @@ def env(k, d=""):
 
 def kind(asset):
     t = (asset.get("type") or "").lower()
+    if any(w in t for w in ("động vật", "con vật", "thú", "animal", "creature")):
+        return "beast"
     if "nhân" in t or "char" in t:
         return "char"
     if "bối" in t or "loc" in t or "cảnh" in t:
@@ -38,6 +40,7 @@ def pickRefs(film):
         if kind(a) == "prop":
             n[tag] += len(re.findall(re.escape(tag), text)) + len(re.findall(re.escape(a.get("name") or "\0"), text, re.I))
     limits = {"char": (int(env("REF_MAX_CHARS", "25")), int(env("REF_MIN_SHOTS", "3"))),
+              "beast": (int(env("REF_MAX_CHARS", "25")) // 3 or 1, int(env("REF_MIN_SHOTS", "3"))),
               "loc": (int(env("REF_MAX_LOCS", "25")), int(env("REF_MIN_SCENES", "2"))),
               "prop": (int(env("REF_MAX_PROPS", "15")), 2)}
     out = []
@@ -53,6 +56,9 @@ def refPrompt(asset, k, style):
     if k == "char":
         return (f"Character reference sheet for a film: {a}. Left: full body standing, front view. Right: head-and-shoulders close-up portrait. "
                 f"Same person, same costume in both views, neutral expression, plain light grey studio background, soft even lighting. {suffix}")
+    if k == "beast":
+        return (f"Creature reference for a film: {a}. Full body side view and a head close-up, natural pose, plain neutral background, "
+                f"soft even lighting, anatomically correct. {suffix}")
     if k == "loc":
         return f"Establishing wide shot of the film location: {a}. No people, clear view of the architecture and landscape. {suffix}"
     return f"Prop reference for a film: {a}. Isolated object on a plain neutral background, soft studio lighting, sharp detail. {suffix}"
