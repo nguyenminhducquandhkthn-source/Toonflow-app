@@ -151,16 +151,28 @@ def cmdAiResearch(a):
     ctx = channelContext(research=True)
     if not idea and not ctx:
         sys.exit("Chưa có ý tưởng phim và chưa có thông tin kênh. Nhập ý tưởng, hoặc điền mục YouTube trong 🧰 Công cụ.")
-    system = open(os.path.join(stageDir, "researchWeb.md"), encoding="utf-8").read()
     today = datetime.date.today().isoformat()
     user = "\n\n".join(x for x in [f"Hôm nay là {today}.", ctx, f"## Ý TƯỞNG CỦA NGƯỜI DÙNG\n{idea}" if idea else ""] if x)
-    print(f"AI ({a.api}) đang tìm kiếm web để chọn chủ đề…")
-    data = llm.extractJson(llm.call(a.api, system, user, search=True))
+    mcp = llm.mcpServers()
+    if mcp and os.environ.get("ANTHROPIC_API_KEY"):
+        if a.api != "claude":
+            print("vidIQ chỉ chạy được qua Claude, nên bước nghiên cứu dùng Claude; các bước sau vẫn dùng", a.api)
+        system = open(os.path.join(stageDir, "research.md"), encoding="utf-8").read()
+        print("Claude đang nghiên cứu bằng vidIQ (kênh, đối thủ, từ khóa mới) + tìm web…")
+        data = llm.extractJson(llm.call("claude", system, user, search=True, mcp=mcp))
+        data["source"] = "vidiq"
+    else:
+        if mcp:
+            print("Có khóa vidIQ nhưng chưa có khóa Claude, nên dùng tìm kiếm web thay vidIQ.")
+        system = open(os.path.join(stageDir, "researchWeb.md"), encoding="utf-8").read()
+        print(f"AI ({a.api}) đang tìm kiếm web để chọn chủ đề…")
+        data = llm.extractJson(llm.call(a.api, system, user, search=True))
+        data["source"] = "web-search"
     data.setdefault("date", today)
-    data["source"] = "web-search"
     if idea:
         data["idea"] = idea
-    out = os.path.join(base, "research", f"web_{today}.json")
+    os.makedirs(os.path.join(base, "research"), exist_ok=True)
+    out = os.path.join(base, "research", f"{data['source']}_{today}.json")
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     r = core.importResearch(xlsxOf(a.folder), data)
     print(f"Đã nạp {r['keywords']} từ khóa, {r['titles']} tiêu đề. Chủ đề chọn: {r['topic']}")

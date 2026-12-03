@@ -56,7 +56,8 @@ toolSchema = [
         {"key": "YOUTUBE_MARKETS", "label": "Thị trường chính", "ph": "VN, US"},
         {"key": "YOUTUBE_NICHE", "label": "Chủ đề kênh", "ph": "phim sử thi kinh thánh AI"},
         {"key": "YOUTUBE_STYLE", "label": "Định hướng kênh, phong cách kể, điều cần tránh", "area": True}]},
-    {"id": "vidiq", "name": "vidIQ", "link": "https://app.vidiq.com", "fields": [
+    {"id": "vidiq", "name": "vidIQ", "link": "https://app.vidiq.com/account/settings/mcp", "fields": [
+        {"key": "VIDIQ_API_KEY", "label": "Khóa API vidIQ (Account Settings → MCP → API Keys, đăng nhập đúng tài khoản đã gắn kênh)", "secret": True},
         {"key": "VIDIQ_ACCOUNT", "label": "Tài khoản vidIQ (email)"},
         {"key": "VIDIQ_CREDITS_PER_RUN", "label": "Credit tối đa mỗi lần nghiên cứu", "ph": "30"},
         {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống, cách nhau dấu phẩy", "ph": "biblical epic full movie, phim kinh thánh"},
@@ -115,6 +116,14 @@ def testTool(tool):
         "gemini": ("https://generativelanguage.googleapis.com/v1beta/models", {"x-goog-api-key": cfg.get("GEMINI_API_KEY", "")}),
         "elevenlabs": ("https://api.elevenlabs.io/v1/voices", {"xi-api-key": cfg.get("ELEVENLABS_API_KEY", "")}),
     }.get(tool)
+    if tool == "vidiq":
+        if not cfg.get("VIDIQ_API_KEY"):
+            return {"ok": False, "msg": "Chưa nhập khóa."}
+        try:
+            text = llm.mcpCall(llm.VIDIQ_MCP, cfg["VIDIQ_API_KEY"], "vidiq_balance", {})
+            return {"ok": True, "msg": "Khóa vidIQ dùng được. Số dư:\n" + text[:800]}
+        except Exception as e:
+            return {"ok": False, "msg": f"vidIQ từ chối hoặc không kết nối được: {e}"}
     if not req:
         return {"ok": None, "msg": "Công cụ này không có API kiểm tra được từ app, thông tin chỉ dùng để điền vào prompt và hướng dẫn."}
     if not list(req[1].values())[0]:

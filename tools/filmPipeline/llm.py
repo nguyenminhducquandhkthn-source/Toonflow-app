@@ -8,18 +8,71 @@ def post(url, headers, body, timeout=900):
         return json.loads(r.read())
 
 
-def callClaude(system, user, search=False):
-    """search=True: cho Claude dùng công cụ tìm kiếm web phía máy chủ Anthropic."""
+VIDIQ_MCP = "https://mcp.vidiq.com/mcp"
+
+
+def mcpServers():
+    """Các máy chủ MCP Claude được dùng khi nghiên cứu (hiện là vidIQ, nếu đã nhập khóa)."""
+    key = os.environ.get("VIDIQ_API_KEY", "").strip()
+    return [{"type": "url", "url": VIDIQ_MCP, "name": "vidiq", "authorization_token": key}] if key else []
+
+
+def mcpCall(url, token, tool, args):
+    """Gọi thẳng một công cụ MCP qua HTTP (dùng để kiểm tra khóa vidIQ)."""
+    hdr = {"authorization": f"Bearer {token}", "accept": "application/json, text/event-stream", "content-type": "application/json"}
+
+    def rpc(body, sid=None):
+        h = dict(hdr, **({"mcp-session-id": sid} if sid else {}))
+        with urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(), headers=h), timeout=60) as r:
+            raw, sid = r.read().decode(), r.headers.get("mcp-session-id") or sid
+        if raw.lstrip().startswith("{"):
+            return json.loads(raw), sid
+        datas = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+        return (json.loads(datas[-1]) if datas else {}), sid
+
+    _, sid = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "RocesFilm", "version": "1"}}})
+    try:
+        rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+    except Exception:
+        pass
+    res, _ = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args}}, sid)
+    if "error" in res:
+        raise RuntimeError(res["error"].get("message", res["error"]))
+    return "".join(c.get("text", "") for c in res.get("result", {}).get("content", []))
+
+
+def callClaude(system, user, search=False, mcp=None):
+    """search=True: cho Claude dùng tìm kiếm web phía máy chủ Anthropic. mcp: danh sách máy chủ MCP (vd vidIQ)."""
     key = os.environ.get("ANTHROPIC_API_KEY") or exit("Chưa có khóa Claude: nhập trong 🧰 Công cụ của app (hoặc biến môi trường ANTHROPIC_API_KEY)")
     body = {"model": os.environ.get("CLAUDE_MODEL") or "claude-opus-5-5", "max_tokens": 32000,
             "system": system, "messages": [{"role": "user", "content": user}]}
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    tools = []
     if search:
-        body["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 10}]
-    res = post("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body)
+        tools.append({"type": "web_search_20250305", "name": "web_search", "max_uses": 10})
+    if mcp:
+        body["mcp_servers"] = mcp
+        tools += [{"type": "mcp_toolset", "mcp_server_name": m["name"]} for m in mcp]
+        headers["anthropic-beta"] = "mcp-client-2025-11-20"
+    if tools:
+        body["tools"] = tools
+    content = []
+    for _ in range(6):  # công cụ phía máy chủ có thể trả pause_turn: gửi lại để Claude làm tiếp
+        res = post("https://api.anthropic.com/v1/messages", headers, body)
+        content += res["content"]
+        for b in res["content"]:
+            if b.get("type") == "mcp_tool_use":
+                print(f"   vidIQ: {b.get('name')}", flush=True)
+            elif b.get("type") == "server_tool_use":
+                print(f"   tìm web: {json.dumps(b.get('input', {}), ensure_ascii=False)[:120]}", flush=True)
+        if res.get("stop_reason") != "pause_turn":
+            break
+        body["messages"] = body["messages"][:1] + [{"role": "assistant", "content": content}]
     if res.get("stop_reason") == "max_tokens":
         print("Cảnh báo: câu trả lời của Claude bị cắt vì quá dài.")
-    texts = [b.get("text", "") for b in res["content"] if b.get("type") == "text"]
-    return texts[-1] if search and texts else "".join(texts)
+    texts = [b.get("text", "") for b in content if b.get("type") == "text"]
+    return texts[-1] if tools and texts else "".join(texts)
 
 
 def callGemini(system, user, search=False):
@@ -38,12 +91,11 @@ def callGemini(system, user, search=False):
     return "".join(p.get("text", "") for p in cand["content"]["parts"])
 
 
-def call(api, system, user, search=False):
-    """Gọi AI đã chọn; tự thử lại 1 lần nếu lỗi mạng/quá tải."""
-    fn = callClaude if api == "claude" else callGemini
+def call(api, system, user, search=False, mcp=None):
+    """Gọi AI đã chọn; tự thử lại 1 lần nếu lỗi mạng/quá tải. mcp chỉ dùng với Claude."""
     for attempt in (1, 2):
         try:
-            return fn(system, user, search)
+            return callClaude(system, user, search, mcp) if api == "claude" else callGemini(system, user, search)
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="ignore")[:500]
             if attempt == 2 or e.code not in (429, 500, 502, 503, 529):

@@ -17,7 +17,8 @@ App mở thành cửa sổ riêng bằng Edge/Chrome (chế độ app, không th
   - Canva: link mẫu Bulk Create (hiện nút mở nhanh ở bước xuất), brand kit. Công cụ khác: ô ghi chú tự do.
 - Mỗi bước có 3 nút: **Chạy bằng AI** (gọi API), **Copy prompt** (dán sang claude.ai / Gemini nếu không dùng API) và **Dán kết quả**.
 - **▶ Chạy hết tự động**: nhập ý tưởng (hoặc để AI tự chọn theo kênh) → AI tìm kiếm web chọn chủ đề → dàn ý → *(dừng để duyệt dàn ý, tùy chọn)* → kịch bản từng chương → Asset Bible → micro-shot → kiểm tra → xuất → giọng ElevenLabs (tùy chọn). Bước đã xong được bỏ qua, nên bấm lại là chạy tiếp. Thanh tiến độ 7 bước hiện bước đang chạy.
-- **🔎 AI tự nghiên cứu**: Gemini (Google Search) hoặc Claude (web search) tìm video đang nổi, từ khóa, chấm điểm chủ đề và đề xuất tiêu đề; không bịa số (thiếu nguồn thì để trống). vidIQ vẫn dùng được bằng cách copy hướng dẫn sang Claude.
+- **Nghiên cứu bằng vidIQ tự động**: nhập *Khóa API vidIQ* (app.vidiq.com → Account Settings → MCP → API Keys, khóa chỉ đọc) và khóa Claude trong 🧰 Công cụ. Bước 1 sẽ gọi Claude API kèm máy chủ MCP của vidIQ (`https://mcp.vidiq.com/mcp`): xem kênh, video mới nhất của đối thủ, từ khóa đang lên, outlier, rồi chọn chủ đề và tiêu đề. Nút *Kiểm tra khóa* gọi `vidiq_balance` (miễn phí).
+- **🔎 AI tự nghiên cứu** (khi chưa có khóa vidIQ): Gemini (Google Search) hoặc Claude (web search) tìm video đang nổi, từ khóa, chấm điểm chủ đề và đề xuất tiêu đề; không bịa số (thiếu nguồn thì để trống). vidIQ vẫn dùng được bằng cách copy hướng dẫn sang Claude.
 - Chương dài được bóc micro-shot theo từng nhóm 6 cảnh (đổi bằng `BREAKDOWN_SCENES_PER_CALL`) rồi gộp, để AI không bị cắt ngang. Lỗi mạng / quá tải tự thử lại một lần.
 - Bước xuất có nút copy prompt ẢNH / VIDEO cho từng shot để dán vào Flow, và nút tải CSV Canva, file thoại.
 - Phim lưu trong `phim/<TenPhim>/` (đổi bằng `python app.py --films D:/Phim`).

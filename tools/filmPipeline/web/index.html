@@ -114,9 +114,11 @@ async function render() {
   </div>
 
   <div class="card"><h2><span class="n">1</span>Nghiên cứu kênh & chủ đề</h2>
-    <p class="sub">AI tự tìm kiếm web (Gemini có Google Search, Claude có web search) để chọn chủ đề, từ khóa, tiêu đề. Muốn dùng số liệu vidIQ thì copy hướng dẫn sang Claude có connector vidIQ rồi dán kết quả.</p>
+    <p class="sub">${cfg && cfg.filled.VIDIQ_API_KEY && cfg.filled.ANTHROPIC_API_KEY
+      ? '<b class="ok">vidIQ tự động:</b> Claude dùng khóa vidIQ của bạn xem kênh, video mới nhất của đối thủ, từ khóa đang lên, rồi đề xuất chủ đề và tiêu đề (tốn khoảng 30–40 credit vidIQ mỗi lần).'
+      : 'Chưa có khóa vidIQ + khóa Claude trong 🧰 Công cụ, nên AI sẽ tìm kiếm web thay vidIQ. <a href="#" onclick="openSettings(\'vidiq\');return false">Nhập khóa vidIQ</a> để dùng số liệu vidIQ tự động.'}</p>
     <p class="sub">${cfg && cfg.values.YOUTUBE_HANDLE ? `Kênh: <b>${esc(cfg.values.YOUTUBE_HANDLE)}</b>` : '<span class="bad">Chưa có handle kênh.</span>'} · <a href="#" onclick="openSettings('youtube');return false">sửa thông tin kênh / vidIQ</a>${st.idea ? ` · Ý tưởng: <i>${esc(st.idea)}</i>` : ''}</p>
-    <div class="row"><button class="p" onclick="researchDlg()">🔎 AI tự nghiên cứu (tìm web)</button><button onclick="showPrompt('research')">📋 Hướng dẫn vidIQ cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
+    <div class="row"><button class="p" onclick="researchDlg()">🔎 Tự nghiên cứu chủ đề</button><button onclick="showPrompt('research')">📋 Hướng dẫn vidIQ cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
     ${st.research ? `<details style="margin-top:8px"><summary>Bản tóm tắt nghiên cứu</summary><pre>${esc(st.research)}</pre></details>` : '<p class="muted">Chưa có nghiên cứu.</p>'}
   </div>
 
