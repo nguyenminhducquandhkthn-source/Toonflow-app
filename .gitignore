@@ -34,3 +34,4 @@ Thumbs.db
 # filmPipeline
 tools/filmPipeline/phim/
 tools/filmPipeline/__pycache__/
+tools/filmPipeline/config.json

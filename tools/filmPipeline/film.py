@@ -155,7 +155,7 @@ def cmdBuild(a):
 
 
 def cmdVoice(a):
-    key = os.environ.get("ELEVENLABS_API_KEY") or sys.exit("Thiếu biến môi trường ELEVENLABS_API_KEY")
+    key = os.environ.get("ELEVENLABS_API_KEY") or sys.exit("Chưa có khóa ElevenLabs: nhập trong ⚙ Cài đặt của app (hoặc biến môi trường ELEVENLABS_API_KEY)")
     base = os.path.join(folderOf(a.folder), "output")
     os.makedirs(os.path.join(base, "audio"), exist_ok=True)
     for row in csv.DictReader(open(os.path.join(base, "voice_lines.csv"), encoding="utf-8-sig")):

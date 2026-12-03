@@ -5,6 +5,19 @@ Công cụ dòng lệnh Python, dùng lại cho mọi phim (60–150 phút): **n
 
 Cần Python 3.8+ và `pip install openpyxl`. Không cần SDK của Claude/Gemini.
 
+## App (giao diện web chạy trên máy)
+
+Windows: bấm đúp `startApp.bat`. Mac/Linux: `./startApp.sh`. Hoặc `python app.py` → trình duyệt mở `http://localhost:8765`.
+
+- **⚙ Cài đặt**: nhập khóa Claude / Gemini / ElevenLabs (lưu ở `config.json` trên máy, không đưa lên git).
+- Mỗi bước có 3 nút: **Chạy bằng AI** (gọi API), **Copy prompt** (dán sang claude.ai / Gemini nếu không dùng API) và **Dán kết quả**.
+- **▶ Chạy hết tự động**: dàn ý → kịch bản từng chương → Asset Bible → micro-shot → xuất, bỏ qua bước đã làm.
+- Bước xuất có nút copy prompt ẢNH / VIDEO cho từng shot để dán vào Flow, và nút tải CSV Canva, file thoại.
+- Phim lưu trong `phim/<TenPhim>/` (đổi bằng `python app.py --films D:/Phim`).
+- vidIQ chỉ dùng được qua Claude có connector vidIQ: app đưa hướng dẫn để copy sang Claude và nhận lại JSON kết quả.
+
+## Dòng lệnh
+
 ## Quy trình một phim
 
 ```bash

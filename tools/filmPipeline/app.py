@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""App tự động làm phim AI: giao diện web chạy trên máy, dùng filmPipeline làm lõi.
+
+    python app.py            mở http://localhost:8765
+    python app.py --port 9000 --films D:/Phim
+"""
+import argparse, contextlib, io, json, mimetypes, os, sys, threading, traceback, urllib.parse, webbrowser
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import core, film, llm
+
+here = core.here
+configPath = os.path.join(here, "config.json")
+filmsDir = os.path.join(here, "phim")
+job = {"running": False, "title": "", "log": "", "ok": None}
+jobLock = threading.Lock()
+keyNames = ["ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL", "ELEVENLABS_API_KEY", "ELEVENLABS_MODEL", "DEFAULT_API"]
+
+
+# ---------- cài đặt ----------
+def loadConfig():
+    try:
+        return json.load(open(configPath, encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def applyConfig(cfg):
+    for k in keyNames:
+        if cfg.get(k):
+            os.environ[k] = cfg[k]
+
+
+def publicConfig():
+    cfg = loadConfig()
+    out = {}
+    for k in keyNames:
+        v = cfg.get(k, "")
+        out[k] = (v[:6] + "…" + v[-4:]) if k.endswith("_KEY") and len(v) > 12 else v
+    out["hasKey"] = {k: bool(cfg.get(k)) for k in keyNames if k.endswith("_KEY")}
+    return out
+
+
+# ---------- trạng thái phim ----------
+def filmPath(name):
+    p = os.path.realpath(os.path.join(filmsDir, name))
+    if not p.startswith(os.path.realpath(filmsDir) + os.sep):
+        raise ValueError("Tên phim không hợp lệ")
+    return p
+
+
+def listDir(p, ext=None):
+    if not os.path.isdir(p):
+        return []
+    return sorted(f for f in os.listdir(p) if not ext or f.endswith(ext))
+
+
+def filmStatus(name):
+    base = filmPath(name)
+    kb, ai, out = (os.path.join(base, d) for d in ("kichBan", "aiOutput", "output"))
+    chapters = {}
+    for f in listDir(kb, ".md"):
+        if f.startswith("_"):
+            continue
+        cid = f[6:-3] if f.startswith("dan_y_") else f[:-3]
+        c = chapters.setdefault(cid, {"id": cid})
+        c["outline" if f.startswith("dan_y_") else "script"] = f"kichBan/{f}"
+    for c in chapters.values():
+        stem = c["script"][8:-3] if "script" in c else c["id"]
+        c["assets"] = os.path.exists(os.path.join(ai, f"{stem}_assets.json"))
+        c["breakdown"] = os.path.exists(os.path.join(ai, f"{stem}_breakdown.json"))
+    summary = {}
+    try:
+        f = core.loadFilm(os.path.join(base, "film.xlsx"))
+        summary = dict(assets=len(f["assets"]), chapters=len(f["chapters"]), scenes=len(f["scenes"]), shots=len(f["shots"]),
+                       seconds=sum(s["end"] - s["start"] for s in f["shots"]))
+    except Exception as e:
+        summary = {"error": str(e)}
+    report = os.path.join(out, "report.md")
+    brief = os.path.join(base, "research", "brief.md")
+    return dict(
+        name=name, summary=summary,
+        research=open(brief, encoding="utf-8").read() if os.path.exists(brief) else "",
+        chapters=sorted(chapters.values(), key=lambda c: c["id"]),
+        report=open(report, encoding="utf-8").read() if os.path.exists(report) else "",
+        flow=listDir(os.path.join(out, "flow"), ".txt"),
+        outputs=[f for f in listDir(out) if os.path.isfile(os.path.join(out, f))],
+        audio=listDir(os.path.join(out, "audio"), ".mp3"),
+    )
+
+
+# ---------- chạy việc nền ----------
+def runJob(title, fn):
+    with jobLock:
+        if job["running"]:
+            raise RuntimeError("Đang chạy một việc khác, chờ xong đã.")
+        job.update(running=True, title=title, log="", ok=None)
+
+    class Tee(io.TextIOBase):
+        def write(self, s):
+            job["log"] += s
+            return len(s)
+
+    def work():
+        ok = True
+        try:
+            applyConfig(loadConfig())
+            with contextlib.redirect_stdout(Tee()):
+                fn()
+        except SystemExit as e:
+            ok = False
+            job["log"] += f"\nDừng: {e}\n"
+        except Exception:
+            ok = False
+            job["log"] += "\n" + traceback.format_exc()
+        job.update(running=False, ok=ok)
+        job["log"] += "\n✔ Xong.\n" if ok else "\n✘ Lỗi, xem log ở trên.\n"
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def ns(**kw):
+    return argparse.Namespace(**kw)
+
+
+def startAction(name, body):
+    base = filmPath(name)
+    act, api = body.get("action"), body.get("api") or loadConfig().get("DEFAULT_API") or "claude"
+    file = os.path.join(base, body["file"]) if body.get("file") else None
+    if act == "ai":
+        stage = body["stage"]
+        if stage == "outline":
+            file = os.path.join(base, "research", "brief.md")
+        runJob(f"{stage} · {body.get('file', '')} · {api}", lambda: film.cmdAi(ns(stage=stage, folder=base, file=file, api=api)))
+    elif act == "auto":
+        runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(folder=base, api=api, redo=bool(body.get("redo")))))
+    elif act == "check":
+        runJob("Kiểm tra quy tắc", lambda: film.cmdCheck(ns(folder=base)))
+    elif act == "build":
+        runJob("Xuất prompt và file", lambda: film.cmdBuild(ns(folder=base, out=None)))
+    elif act == "voice":
+        runJob("Đọc thoại ElevenLabs", lambda: film.cmdVoice(ns(folder=base)))
+    else:
+        raise ValueError(f"Không rõ thao tác {act}")
+
+
+def stagePrompt(name, stage, file):
+    base = filmPath(name)
+    src = os.path.join(base, "research", "brief.md") if stage == "outline" else os.path.join(base, file)
+    if stage == "research":
+        return open(os.path.join(here, "stagePrompts", "research.md"), encoding="utf-8").read()
+    system, user = film.buildStage(stage, base, src)
+    return f"{system}\n\n---\n\n{user}"
+
+
+def pasteResult(name, stage, file, text):
+    """Dán kết quả từ Claude/Gemini (chế độ không dùng API)."""
+    base = filmPath(name)
+    if stage == "research":
+        data = llm.extractJson(text)
+        p = os.path.join(base, "research", f"{data.get('date') or 'vidiq'}.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        json.dump(data, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            film.cmdResearch(ns(folder=base, json=p))
+        return buf.getvalue()
+    if stage == "script":
+        stem = os.path.splitext(os.path.basename(file))[0]
+        out = os.path.join(base, "kichBan", (stem[6:] if stem.startswith("dan_y_") else stem) + ".md")
+        open(out, "w", encoding="utf-8").write(text.strip() + "\n")
+        return f"Đã lưu kịch bản {os.path.relpath(out, base)}"
+    stem = "brief" if stage == "outline" else os.path.splitext(os.path.basename(file))[0]
+    data = llm.extractJson(text)
+    p = os.path.join(base, "aiOutput", f"{stem}_{stage}.json")
+    json.dump(data, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        film.doImport(base, data)
+    return buf.getvalue()
+
+
+# ---------- HTTP ----------
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        data = body if isinstance(body, bytes) else (json.dumps(body, ensure_ascii=False) if not isinstance(body, str) else body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def route(self, method):
+        u = urllib.parse.urlparse(self.path)
+        parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/")]
+        q = dict(urllib.parse.parse_qsl(u.query))
+        if method == "GET" and u.path in ("/", "/index.html"):
+            return self.send(200, open(os.path.join(here, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
+        if parts[0] != "api":
+            return self.send(404, {"error": "not found"})
+        p = parts[1:]
+        if p == ["films"] and method == "GET":
+            return self.send(200, [d for d in listDir(filmsDir) if os.path.exists(os.path.join(filmsDir, d, "film.xlsx"))])
+        if p == ["films"] and method == "POST":
+            name = self.body()["name"].strip()
+            core.newFilm(filmPath(name))
+            return self.send(200, {"name": name})
+        if p == ["settings"]:
+            if method == "POST":
+                cfg = loadConfig()
+                for k, v in self.body().items():
+                    if k in keyNames and v is not None and "…" not in v:
+                        cfg[k] = v.strip()
+                json.dump(cfg, open(configPath, "w", encoding="utf-8"), indent=2)
+            return self.send(200, publicConfig())
+        if p == ["job"]:
+            return self.send(200, job)
+        if len(p) >= 2 and p[0] == "film":
+            name = p[1]
+            if len(p) == 2:
+                return self.send(200, filmStatus(name))
+            if p[2] == "run":
+                startAction(name, self.body())
+                return self.send(200, {"started": True})
+            if p[2] == "prompt":
+                b = self.body()
+                return self.send(200, {"text": stagePrompt(name, b["stage"], b.get("file"))})
+            if p[2] == "paste":
+                b = self.body()
+                return self.send(200, {"log": pasteResult(name, b["stage"], b.get("file"), b["text"])})
+            if p[2] == "file":
+                path = os.path.realpath(os.path.join(filmPath(name), q["path"]))
+                if not path.startswith(filmPath(name) + os.sep) or not os.path.isfile(path):
+                    return self.send(404, {"error": "không có file"})
+                ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                if ctype.startswith("text/") or path.endswith((".md", ".csv", ".json", ".txt")):
+                    ctype = (ctype if ctype.startswith("text/") else "text/plain") + "; charset=utf-8"
+                extra = {"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(os.path.basename(path))}"} if q.get("dl") else None
+                return self.send(200, open(path, "rb").read(), ctype, extra)
+        self.send(404, {"error": "not found"})
+
+    def handle_one(self, method):
+        try:
+            self.route(method)
+        except SystemExit as e:
+            self.send(400, {"error": str(e)})
+        except Exception as e:
+            self.send(400, {"error": f"{type(e).__name__}: {e}"})
+
+    def do_GET(self):
+        self.handle_one("GET")
+
+    def do_POST(self):
+        self.handle_one("POST")
+
+
+def main():
+    global filmsDir
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--films", default=filmsDir, help="thư mục chứa các phim")
+    ap.add_argument("--no-browser", action="store_true")
+    a = ap.parse_args()
+    filmsDir = os.path.abspath(a.films)
+    os.makedirs(filmsDir, exist_ok=True)
+    applyConfig(loadConfig())
+    url = f"http://localhost:{a.port}"
+    print(f"App làm phim đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
+    if not a.no_browser:
+        threading.Timer(1, lambda: webbrowser.open(url)).start()
+    ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

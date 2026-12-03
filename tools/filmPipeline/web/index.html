@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xưởng phim AI</title>
+<style>
+:root{--bg:#f6f3ee;--card:#fff;--ink:#2b2118;--mute:#7a6d60;--line:#e5ddd2;--acc:#a0522d;--acc2:#3b2a1a;--ok:#2e7d4f;--warn:#b7791f;--bad:#b23b3b}
+@media (prefers-color-scheme:dark){:root{--bg:#18130f;--card:#221b16;--ink:#efe6da;--mute:#a89a8a;--line:#3a2f27;--acc:#d9875a;--acc2:#efe6da}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0 12px 0 0}
+main{max-width:1100px;margin:0 auto;padding:16px}
+select,input,textarea,button{font:inherit;color:inherit}
+select,input,textarea{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,Consolas,monospace}
+button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.p{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.card h2{font-size:16px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+.card .sub{color:var(--mute);font-size:13px;margin:0 0 10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--acc2);color:var(--bg);font-size:12px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:var(--line)}.dot.on{background:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-top:1px solid var(--line);padding:6px;text-align:left;vertical-align:middle}
+th{color:var(--mute);font-weight:500}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.45 ui-monospace,Consolas,monospace;max-height:420px;overflow:auto;margin:6px 0}
+.stats{display:flex;flex-wrap:wrap;gap:18px;margin:4px 0 0}.stats b{font-size:20px;display:block}.stats span{color:var(--mute);font-size:12px}
+#log{position:fixed;right:16px;bottom:16px;width:min(520px,calc(100% - 32px));background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px #0003;display:none;z-index:9}
+#log .h{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line);font-weight:600}
+#log pre{margin:0;border:0;max-height:260px;border-radius:0 0 12px 12px}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(860px,calc(100% - 32px));padding:18px}
+dialog::backdrop{background:#0007}
+.tabs button.on{border-color:var(--acc);color:var(--acc)}
+.shot{border-top:1px solid var(--line);padding:8px 0}.shot h4{margin:0 0 4px;font-size:14px}
+.muted{color:var(--mute)}.bad{color:var(--bad)}.ok{color:var(--ok)}
+.hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎬 Xưởng phim AI</h1>
+  <select id="film" title="Chọn phim"></select>
+  <button onclick="newFilm()">+ Phim mới</button>
+  <span style="flex:1"></span>
+  <label class="muted">AI:</label>
+  <select id="api"><option value="claude">Claude</option><option value="gemini">Gemini</option></select>
+  <button class="p" id="autoBtn" onclick="run({action:'auto'})">▶ Chạy hết tự động</button>
+  <button onclick="openSettings()">⚙ Cài đặt</button>
+</header>
+<main id="app"><p class="muted">Đang tải…</p></main>
+
+<div id="log"><div class="h"><span id="logTitle">Việc đang chạy</span><span><button onclick="logBox.style.display='none'">Ẩn</button></span></div><pre id="logText"></pre></div>
+
+<dialog id="dlg">
+  <h3 id="dlgTitle" style="margin-top:0"></h3>
+  <div id="dlgBody"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button onclick="dlg.close()">Đóng</button><button class="p hide" id="dlgOk">Nạp kết quả</button></div>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s), app = $('#app'), dlg = $('#dlg'), logBox = $('#log');
+let cur = null, st = null, polling = false;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, body) {
+  const r = await fetch('/api/' + path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+const fileUrl = (p, dl) => `/api/film/${encodeURIComponent(cur)}/file?path=${encodeURIComponent(p)}${dl ? '&dl=1' : ''}`;
+function copy(text, btn) { navigator.clipboard.writeText(text).then(() => { if (btn) { const t = btn.textContent; btn.textContent = '✓ Đã copy'; setTimeout(() => btn.textContent = t, 1200); } }); }
+
+async function loadFilms(select) {
+  const films = await api('films');
+  $('#film').innerHTML = films.map(f => `<option>${esc(f)}</option>`).join('') || '<option value="">(chưa có phim)</option>';
+  cur = select || localStorage.getItem('film') || films[0] || null;
+  if (cur && films.includes(cur)) $('#film').value = cur; else cur = films[0] || null;
+  render();
+}
+$('#film').onchange = e => { cur = e.target.value; try { localStorage.setItem('film', cur) } catch {} ; render(); };
+$('#api').onchange = e => { try { localStorage.setItem('api', e.target.value) } catch {} };
+try { $('#api').value = localStorage.getItem('api') || 'claude' } catch {}
+
+async function newFilm() {
+  const name = prompt('Tên thư mục phim (không dấu, ví dụ Samson):'); if (!name) return;
+  try { await api('films', {name}); await loadFilms(name); } catch (e) { alert(e.message); }
+}
+
+async function render() {
+  if (!cur) { app.innerHTML = `<div class="card"><h2>Chưa có phim nào</h2><p class="sub">Bấm “+ Phim mới” để bắt đầu.</p></div>`; return; }
+  st = await api('film/' + encodeURIComponent(cur));
+  const s = st.summary, ch = st.chapters;
+  const stat = (v, l) => `<div><b>${v ?? 0}</b><span>${l}</span></div>`;
+  const mins = s.seconds ? (s.seconds / 60).toFixed(1) : 0;
+  app.innerHTML = `
+  <div class="card"><h2>${esc(cur)}</h2>
+    <div class="stats">${stat(s.chapters,'chương')}${stat(s.assets,'asset')}${stat(s.scenes,'cảnh')}${stat(s.shots,'micro-shot')}${stat(mins,'phút đã bóc')}</div>
+    ${s.error ? `<p class="bad">${esc(s.error)}</p>` : ''}
+    <p class="row" style="margin-top:10px"><a href="${fileUrl('film.xlsx', 1)}"><button>⬇ film.xlsx</button></a><span class="muted">Mở bằng Google Sheets/Excel để chỉnh tay, lưu đè rồi bấm Xuất lại.</span></p>
+  </div>
+
+  <div class="card"><h2><span class="n">1</span>Nghiên cứu kênh & chủ đề (vidIQ)</h2>
+    <p class="sub">vidIQ chỉ dùng được qua Claude có connector vidIQ. Copy hướng dẫn, dán vào Claude (claude.ai hoặc Claude Code), rồi dán JSON Claude trả về vào đây.</p>
+    <div class="row"><button onclick="showPrompt('research')">📋 Copy hướng dẫn cho Claude</button><button onclick="paste('research')">⬆ Dán kết quả vidIQ</button></div>
+    ${st.research ? `<details style="margin-top:8px"><summary>Bản tóm tắt nghiên cứu</summary><pre>${esc(st.research)}</pre></details>` : '<p class="muted">Chưa có nghiên cứu.</p>'}
+  </div>
+
+  <div class="card"><h2><span class="n">2</span>Dàn ý cả phim</h2>
+    <p class="sub">Chia phim thành chương (Cold Open → Hồi 1/2/3 → Cliffhanger), tạo danh sách nhân vật, bối cảnh.</p>
+    <div class="row">${aiButtons('outline', '', !st.research)}</div>
+  </div>
+
+  <div class="card"><h2><span class="n">3</span>Kịch bản → Asset Bible → Micro-shot (từng chương)</h2>
+    <p class="sub">Mỗi chương: viết kịch bản, khóa nhân vật/bối cảnh, bóc thành micro-shot. Có thể tự viết kịch bản rồi dán vào.</p>
+    ${ch.length ? `<table><tr><th>Chương</th><th>Dàn ý</th><th>Kịch bản</th><th>Asset</th><th>Micro-shot</th><th></th></tr>
+    ${ch.map(c => `<tr><td><b>${esc(c.id)}</b></td>
+      <td>${c.outline ? `<a href="${fileUrl(c.outline)}" target="_blank">xem</a>` : '—'}</td>
+      <td>${c.script ? `<span class="dot on"></span> <a href="${fileUrl(c.script)}" target="_blank">xem</a>` : `<span class="dot"></span>`}</td>
+      <td><span class="dot ${c.assets?'on':''}"></span></td><td><span class="dot ${c.breakdown?'on':''}"></span></td>
+      <td class="row">
+        ${c.outline ? `<button onclick="step('script','${c.outline}')">Kịch bản</button>` : ''}
+        <button ${c.script?'':'disabled'} onclick="step('assets','${c.script}')">Asset</button>
+        <button ${c.script?'':'disabled'} onclick="step('breakdown','${c.script}')">Bóc shot</button>
+      </td></tr>`).join('')}</table>` : '<p class="muted">Chưa có chương. Làm bước 2, hoặc dán kịch bản chương vào thư mục kichBan/ của phim.</p>'}
+  </div>
+
+  <div class="card"><h2><span class="n">4</span>Xuất prompt hàng loạt</h2>
+    <p class="sub">Kiểm tra quy tắc chống lặp, rồi xuất prompt Flow/Veo, CSV Canva Bulk Create và danh sách thoại ElevenLabs.</p>
+    <div class="row"><button onclick="run({action:'check'})">✔ Kiểm tra</button><button class="p" onclick="run({action:'build'})">⚙ Xuất</button>
+      ${st.outputs.map(f => `<a href="${fileUrl('output/'+f, 1)}"><button>⬇ ${esc(f)}</button></a>`).join('')}</div>
+    ${st.report ? `<details style="margin-top:8px"><summary>Báo cáo</summary><pre>${esc(st.report)}</pre></details>` : ''}
+    ${st.flow.length ? `<h3 style="font-size:15px;margin:14px 0 6px">Prompt Flow theo cảnh</h3><div class="row tabs">${st.flow.map(f => `<button onclick="showScene('${f}', this)">${esc(f.replace('.txt',''))}</button>`).join('')}</div><div id="scene"></div>` : ''}
+  </div>
+
+  <div class="card"><h2><span class="n">5</span>Giọng đọc (ElevenLabs)</h2>
+    <p class="sub">Đọc thoại và lời dẫn thành file mp3, đặt tên theo thứ tự thời gian. Cần khóa ElevenLabs trong Cài đặt và voice_id trong tab ASSET_BIBLE (hoặc VOICE_NARRATOR trong tab STYLE).</p>
+    <div class="row"><button class="p" onclick="run({action:'voice'})" ${st.outputs.includes('voice_lines.csv')?'':'disabled'}>🔊 Đọc thoại</button>
+    <span class="muted">${st.audio.length} file mp3</span></div>
+    ${st.audio.length ? `<details><summary>Nghe thử</summary>${st.audio.map(a => `<div class="row"><span style="min-width:260px">${esc(a)}</span><audio controls preload="none" src="${fileUrl('output/audio/'+a)}"></audio></div>`).join('')}</details>` : ''}
+  </div>`;
+}
+
+function aiButtons(stage, file, disabled) {
+  const d = disabled ? 'disabled' : '';
+  return `<button class="p" ${d} onclick="run({action:'ai',stage:'${stage}',file:'${file}'})">▶ Chạy bằng AI</button>
+    <button ${d} onclick="showPrompt('${stage}','${file}')">📋 Copy prompt</button><button ${d} onclick="paste('${stage}','${file}')">⬆ Dán kết quả</button>`;
+}
+const stageName = {research:'Nghiên cứu vidIQ', outline:'Dàn ý cả phim', script:'Viết kịch bản', assets:'Asset Bible', breakdown:'Bóc micro-shot'};
+function step(stage, file) {
+  openDlg(`${stageName[stage]} · ${file}`, `<p class="sub">Chạy thẳng bằng API, hoặc copy prompt sang Claude/Gemini rồi dán kết quả.</p><div class="row">${aiButtons(stage, file)}</div>`);
+}
+
+async function showPrompt(stage, file) {
+  try {
+    const {text} = await api(`film/${encodeURIComponent(cur)}/prompt`, {stage, file});
+    openDlg(`Prompt: ${stageName[stage]}`, `<div class="row"><button class="p" id="cp">📋 Copy toàn bộ</button><span class="muted">${text.length.toLocaleString()} ký tự</span></div><pre>${esc(text)}</pre>`);
+    $('#cp').onclick = e => copy(text, e.target);
+  } catch (e) { alert(e.message); }
+}
+
+function paste(stage, file) {
+  const hint = stage === 'script' ? 'Dán kịch bản markdown của chương.' : 'Dán nguyên câu trả lời của AI (có hoặc không có ```json).';
+  openDlg(`Dán kết quả: ${stageName[stage]}`, `<p class="sub">${hint}</p><textarea id="pasteText"></textarea><pre id="pasteLog" class="hide"></pre>`, async () => {
+    try { const r = await api(`film/${encodeURIComponent(cur)}/paste`, {stage, file, text: $('#pasteText').value});
+      $('#pasteLog').textContent = r.log; $('#pasteLog').classList.remove('hide'); render(); }
+    catch (e) { $('#pasteLog').textContent = 'Lỗi: ' + e.message; $('#pasteLog').classList.remove('hide'); }
+  });
+}
+
+function openDlg(title, html, onOk) {
+  $('#dlgTitle').textContent = title; $('#dlgBody').innerHTML = html;
+  $('#dlgOk').classList.toggle('hide', !onOk); $('#dlgOk').onclick = onOk;
+  if (!dlg.open) dlg.showModal();
+}
+
+async function showScene(f, btn) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b === btn));
+  const txt = await (await fetch(fileUrl('output/flow/' + f))).text();
+  const blocks = []; let curB = null;
+  for (const line of txt.split('\n')) {
+    if (line.startsWith('# ')) { blocks.head = line.slice(2); continue; }
+    if (line.startsWith('## ')) { curB = {title: line.slice(3), parts: []}; blocks.push(curB); continue; }
+    if (!curB || !line.trim()) continue;
+    if (/^(ẢNH|VIDEO):$/.test(line)) curB.parts.push({label: line.slice(0, -1), text: ''});
+    else if (curB.parts.length && !curB.parts.at(-1).text) curB.parts.at(-1).text = line;
+    else curB.parts.push({label: curB.title.startsWith('ẢNH') ? 'ẢNH' : 'VIDEO', text: line});
+  }
+  const el = $('#scene'); window._parts = [];
+  el.innerHTML = `<p class="muted">${esc(blocks.head || '')}</p>` + blocks.map(b => `<div class="shot"><h4>${esc(b.title)}</h4>${b.parts.map(p => {
+    window._parts.push(p.text); return `<div class="row"><button onclick="copy(window._parts[${window._parts.length-1}], this)">📋 ${p.label}</button><span class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.text)}</span></div>`;}).join('')}</div>`).join('');
+}
+
+async function run(body) {
+  body.api = $('#api').value;
+  if (body.action === 'auto' && !confirm('Chạy hết các bước còn thiếu bằng ' + body.api + '? Tốn phí API theo độ dài phim.')) return;
+  try { await api(`film/${encodeURIComponent(cur)}/run`, body); if (dlg.open) dlg.close(); poll(); } catch (e) { alert(e.message); }
+}
+async function poll() {
+  if (polling) return; polling = true; logBox.style.display = 'block';
+  while (true) {
+    const j = await api('job');
+    $('#logTitle').textContent = (j.running ? '⏳ ' : j.ok ? '✔ ' : '✘ ') + j.title;
+    const pre = $('#logText'); pre.textContent = j.log; pre.scrollTop = pre.scrollHeight;
+    $('#autoBtn').disabled = j.running;
+    if (!j.running) break;
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  polling = false; render();
+}
+
+async function openSettings() {
+  const c = await api('settings');
+  const f = (k, label, ph) => `<label style="display:block;margin:8px 0"><span class="muted">${label}</span><br><input style="width:100%" id="s_${k}" value="${esc(c[k])}" placeholder="${esc(ph||'')}"></label>`;
+  openDlg('Cài đặt', `<p class="sub">Khóa lưu trong config.json ngay trên máy bạn, không gửi đi đâu ngoài nhà cung cấp tương ứng.</p>
+    ${f('ANTHROPIC_API_KEY','Khóa Claude (console.anthropic.com)','sk-ant-...')}${f('CLAUDE_MODEL','Model Claude','claude-opus-5-5')}
+    ${f('GEMINI_API_KEY','Khóa Gemini (aistudio.google.com)')}${f('GEMINI_MODEL','Model Gemini','gemini-2.5-pro')}
+    ${f('ELEVENLABS_API_KEY','Khóa ElevenLabs')}${f('ELEVENLABS_MODEL','Model ElevenLabs','eleven_multilingual_v2')}`, async () => {
+    const body = {}; ['ANTHROPIC_API_KEY','CLAUDE_MODEL','GEMINI_API_KEY','GEMINI_MODEL','ELEVENLABS_API_KEY','ELEVENLABS_MODEL'].forEach(k => body[k] = $('#s_' + k).value);
+    await api('settings', body); dlg.close();
+  });
+  $('#dlgOk').textContent = 'Lưu';
+}
+dlg.addEventListener('close', () => $('#dlgOk').textContent = 'Nạp kết quả');
+
+loadFilms().then(() => api('job').then(j => { if (j.running) poll(); }));
+</script>
+</body>
+</html>

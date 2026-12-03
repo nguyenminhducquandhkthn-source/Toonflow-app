@@ -9,7 +9,7 @@ def post(url, headers, body, timeout=900):
 
 
 def callClaude(system, user):
-    key = os.environ.get("ANTHROPIC_API_KEY") or exit("Thiếu biến môi trường ANTHROPIC_API_KEY")
+    key = os.environ.get("ANTHROPIC_API_KEY") or exit("Chưa có khóa Claude: nhập trong ⚙ Cài đặt của app (hoặc biến môi trường ANTHROPIC_API_KEY)")
     res = post("https://api.anthropic.com/v1/messages",
                {"x-api-key": key, "anthropic-version": "2023-06-01"},
                {"model": os.environ.get("CLAUDE_MODEL", "claude-opus-5-5"), "max_tokens": 32000,
@@ -18,7 +18,7 @@ def callClaude(system, user):
 
 
 def callGemini(system, user):
-    key = os.environ.get("GEMINI_API_KEY") or exit("Thiếu biến môi trường GEMINI_API_KEY")
+    key = os.environ.get("GEMINI_API_KEY") or exit("Chưa có khóa Gemini: nhập trong ⚙ Cài đặt của app (hoặc biến môi trường GEMINI_API_KEY)")
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-pro")
     res = post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                {"x-goog-api-key": key},
