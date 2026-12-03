@@ -456,6 +456,43 @@ def openAppWindow(url):
     webbrowser.open(url)
 
 
+def replaceOldServer(url, port):
+    """Cổng đang có RocesFilm bản cũ (chưa nạp code mới) và không bận việc gì: tắt nó để bản mới chạy thay."""
+    import subprocess, time, urllib.request, urllib.error
+    get = lambda path: json.loads(urllib.request.urlopen(url + path, timeout=5).read())
+    try:
+        j = get("/api/job")
+        if "running" not in j or j["running"]:
+            return False
+        try:
+            if not get("/api/version").get("stale"):
+                return False
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                return False
+    except Exception:
+        return False
+    pids = set()
+    if os.name == "nt":
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True).stdout
+        pids = {l.split()[-1] for l in out.splitlines() if f":{port} " in l and "LISTENING" in l}
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+    else:
+        out = subprocess.run(["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
+        pids = set(out.split())
+        for pid in pids:
+            subprocess.run(["kill", pid])
+    print("Đã tắt RocesFilm bản cũ (PID " + ", ".join(sorted(pids)) + ") để chạy bản mới.")
+    for _ in range(20):
+        time.sleep(0.5)
+        try:
+            urllib.request.urlopen(url + "/api/job", timeout=1)
+        except Exception:
+            return True
+    return False
+
+
 def main():
     global filmsDir
     ap = argparse.ArgumentParser()
@@ -472,10 +509,12 @@ def main():
     try:
         server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     except OSError:
-        # RocesFilm đã chạy sẵn (bấm lối tắt lần 2): chỉ mở thêm cửa sổ.
-        if not a.no_browser:
-            openAppWindow(url)
-        return
+        if not replaceOldServer(url, a.port):
+            # RocesFilm (bản mới nhất) đã chạy sẵn: chỉ mở thêm cửa sổ.
+            if not a.no_browser:
+                openAppWindow(url)
+            return
+        server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     if not a.no_browser:
         threading.Timer(1, lambda: openAppWindow(url)).start()
     server.serve_forever()
