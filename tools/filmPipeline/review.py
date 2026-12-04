@@ -31,7 +31,10 @@ Khắt khe nhưng công bằng: chỉ đánh trượt khi có lỗi thật hoặ
 Mỗi góp ý phải chỉ rõ vị trí (chương/cảnh/shot/asset) và cách sửa, viết bằng tiếng Việt.
 Trả về DUY NHẤT một khối JSON:
 {"pass": true/false, "score": 0-10, "issues": ["lỗi hoặc điểm chưa hay + cách sửa", ...], "good": ["điểm tốt", ...]}
-"pass" = true chỉ khi score >= ngưỡng đạt và không còn lỗi nghiêm trọng."""
+"pass" = true chỉ khi score >= ngưỡng đạt và không còn lỗi nghiêm trọng.
+Cách cho điểm: 10 = không còn điểm nào cần sửa. Mỗi điểm trừ phải gắn với một góp ý CỤ THỂ, sửa được, nằm trong "issues";
+không trừ điểm vì sở thích chung chung không chỉ ra được chỗ sửa. Nếu có "GÓP Ý LẦN TRƯỚC", kiểm từng điểm: đã sửa thì thôi,
+chưa sửa thì nêu lại; không bới thêm lỗi mới vụn vặt ở chỗ lần trước đã chấp nhận."""
 
 
 class Blocked(SystemExit):
@@ -96,6 +99,8 @@ class Gate:
         self.B.set("review", status="đang làm", task=f"Chấm: {title}")
         issues = list(rules() if rules else [])
         res = dict(score=None, good=[])
+        old = self.status.get(item) or {}
+        self.prevIssues = [] if old.get("pass") else list(old.get("issues") or [])
         if not issues and env("REVIEW_AI", "on") != "off" and (video or material or image):
             err = None
             for i in range(3):
@@ -127,9 +132,11 @@ class Gate:
         return out
 
     def aiText(self, kind, title, text):
-        minScore = env("REVIEW_MIN_SCORE", "7")
+        minScore = env("REVIEW_MIN_SCORE", "10")
         user = (f"## BƯỚC: {title}\n## TIÊU CHÍ\n{CRITERIA.get(kind, '')}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n"
-                f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}")
+                + (f"## GÓP Ý LẦN TRƯỚC (kiểm từng điểm đã sửa chưa)\n" + "\n".join(f"- {x}" for x in self.prevIssues[:20]) + "\n\n"
+                   if getattr(self, "prevIssues", None) else "")
+                + f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}")
         data = llm.extractJson(llm.call(self.api, SYSTEM, user))
         data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore)
         return data
@@ -141,7 +148,7 @@ class Gate:
             raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem clip.")
         if os.path.getsize(path) > 18 * 1024 * 1024:
             path = self.shrink(path)
-        minScore = env("REVIEW_MIN_SCORE", "7")
+        minScore = env("REVIEW_MIN_SCORE", "10")
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                 "contents": [{"role": "user", "parts": [
                     {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(open(path, "rb").read()).decode()}},
@@ -160,7 +167,7 @@ class Gate:
         key = env("GEMINI_API_KEY")
         if not key:
             raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem ảnh.")
-        minScore = env("REVIEW_MIN_SCORE", "7")
+        minScore = env("REVIEW_MIN_SCORE", "10")
         parts = []
         for i, p in enumerate(paths):
             parts.append({"text": "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"})
@@ -197,7 +204,8 @@ class Gate:
         self.B.set(dept, status="đang làm", task=title)
         feedback = None
         have = exists() if exists else False
-        for attempt in range(agents.MAX_REDO + 1):
+        maxRedo = agents.maxRedo()
+        for attempt in range(maxRedo + 1):
             if not have or attempt:
                 if attempt and redo:
                     redo()
@@ -207,7 +215,7 @@ class Gate:
             if res["pass"]:
                 return True
             self.B.data[dept]["redo"] += 1
-            if attempt < agents.MAX_REDO:
+            if attempt < maxRedo:
                 self.B.say("director", f"Trả {agents.META[dept]['name']} sửa '{title}' kèm góp ý của Phòng Duyệt.")
             feedback = res["issues"]
         self.block(dept, item, title, feedback)

@@ -18,7 +18,14 @@ AGENTS = [
     ("review", "🕵️", "Phòng Duyệt", "Chấm lỗi và chất lượng sau mỗi bước, chưa đạt thì trả về kèm góp ý"),
 ]
 META = {k: dict(emoji=e, name=n, role=r) for k, e, n, r in AGENTS}
-MAX_REDO = 2
+MAX_REDO = int(os.environ.get("REVIEW_MAX_REDO") or 5)  # số lần trả về sửa tối đa mỗi mục, rồi dừng hỏi bạn
+
+
+def maxRedo():
+    try:
+        return max(0, int(os.environ.get("REVIEW_MAX_REDO") or 5))
+    except ValueError:
+        return 5
 
 # Giá ước tính USD / 1 triệu token (đổi được bằng biến môi trường)
 PRICE = {"claude": ("CLAUDE_PRICE_IN", 5.0, "CLAUDE_PRICE_OUT", 25.0), "gemini": ("GEMINI_PRICE_IN", 1.25, "GEMINI_PRICE_OUT", 10.0)}
