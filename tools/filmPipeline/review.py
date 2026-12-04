@@ -39,14 +39,33 @@ VIRAL = {
 for k, v in VIRAL.items():
     CRITERIA[k] = CRITERIA[k] + " KHẢ NĂNG VIRAL: " + v
 
+# Phòng nào được đổi gì. Lỗi nằm ở phần BỊ KHÓA (do bước trước làm ra) thì ghi vào "upstream", không đánh trượt phòng này,
+# vì phòng này không được phép sửa (vd Đạo diễn hình ảnh phải giữ nguyên văn thoại của kịch bản).
+SCOPE = {
+    "outline": "Phòng Biên kịch được đổi mọi thứ trong dàn ý. Bị khóa: chủ đề đã chọn ở bước nghiên cứu.",
+    "script": "Phòng Biên kịch được đổi lời dẫn, thoại, cách kể trong chương. Bị khóa: dàn ý chương (sự kiện chính, thứ tự).",
+    "assets": "Phòng Mỹ thuật được đổi mô tả anchor của asset. Bị khóa: nhân vật/bối cảnh nào xuất hiện (do kịch bản quyết định).",
+    "shots": "Phòng Đạo diễn hình ảnh CHỈ được đổi: cách chia shot, thời lượng, cỡ cảnh, góc máy, chuyển động, ống kính, ánh sáng, hiệu ứng, "
+             "action/env, gắn tag nhân vật/bối cảnh. BỊ KHÓA (thuộc KỊCH BẢN): nội dung thoại và lời dẫn (phải giữ nguyên văn), "
+             "cốt truyện, sự kiện, thứ tự cảnh. Lỗi về câu chữ thoại/lời dẫn, logic truyện → ghi vào \"upstream\", ghi rõ mã cảnh/shot.",
+    "refImage": "Phòng Mỹ thuật được vẽ lại ảnh. Bị khóa: mô tả anchor (Asset Bible).",
+    "frame": "Phòng Đạo diễn hình ảnh được vẽ lại ảnh khung. Bị khóa: nội dung shot, ảnh tham chiếu.",
+    "clip": "Phòng Quay phim được quay lại clip. Bị khóa: ảnh khung đầu, nội dung shot, thoại.",
+    "edit": "Phòng Dựng được đổi nhịp, thứ tự, chuyển cảnh, âm lượng. Bị khóa: nội dung clip, thoại, nhạc đã tạo.",
+    "publish": "Phòng Phát hành được đổi tiêu đề, mô tả, tag, ý thumbnail. Bị khóa: nội dung phim.",
+}
+
 SYSTEM = """Bạn là trưởng PHÒNG DUYỆT của một xưởng phim AI làm phim dài cho YouTube. Mục tiêu của xưởng: mỗi phim phải có khả năng VIRAL
 (tỉ lệ bấm cao, người xem ở lại lâu, muốn chia sẻ). Chấm cả lỗi kỹ thuật lẫn sức hút với người xem.
 Nhiệm vụ: chấm kết quả một bước, tìm LỖI và chỗ CHƯA HAY, rồi góp ý cụ thể để phòng phụ trách sửa.
 Khắt khe nhưng công bằng: chỉ đánh trượt khi có lỗi thật hoặc chất lượng dưới mức phát hành được.
 Mỗi góp ý phải chỉ rõ vị trí (chương/cảnh/shot/asset) và cách sửa, viết bằng tiếng Việt.
 Trả về DUY NHẤT một khối JSON:
-{"pass": true/false, "score": 0-10, "issues": ["lỗi hoặc điểm chưa hay + cách sửa", ...], "good": ["điểm tốt", ...]}
-"pass" = true chỉ khi score >= ngưỡng đạt và không còn lỗi nghiêm trọng.
+{"pass": true/false, "score": 0-10, "issues": ["lỗi phòng này sửa được + cách sửa", ...],
+ "upstream": ["lỗi nằm ở phần BỊ KHÓA (do bước trước làm ra) + cách sửa ở bước đó", ...], "good": ["điểm tốt", ...]}
+"pass" = true chỉ khi score >= ngưỡng đạt và không còn lỗi nghiêm trọng trong "issues".
+QUAN TRỌNG: chỉ chấm điểm và đánh trượt theo phần PHÒNG NÀY ĐƯỢC ĐỔI (xem "PHẠM VI"). Lỗi ở phần bị khóa KHÔNG trừ điểm,
+không đưa vào "issues", chỉ ghi vào "upstream" để xưởng trả đúng phòng gây ra lỗi; đưa vào "issues" thì phòng này sửa mãi không được.
 Cách cho điểm: 10 = không còn điểm nào cần sửa. Mỗi điểm trừ phải gắn với một góp ý CỤ THỂ, sửa được, nằm trong "issues";
 không trừ điểm vì sở thích chung chung không chỉ ra được chỗ sửa. Nếu có "GÓP Ý LẦN TRƯỚC", kiểm từng điểm: đã sửa thì thôi,
 chưa sửa thì nêu lại; không bới thêm lỗi mới vụn vặt ở chỗ lần trước đã chấp nhận."""
@@ -136,19 +155,27 @@ class Gate:
             if res.get("pass") is False:
                 issues += res.get("issues") or [f"Điểm {res.get('score')}/10, dưới ngưỡng đạt. Nâng chất lượng theo tiêu chí."]
         ok = not issues
-        out = {"pass": ok, "score": res.get("score"), "issues": issues, "good": res.get("good") or []}
+        up = [x for x in (res.get("upstream") or []) if x]
+        out = {"pass": ok, "score": res.get("score"), "issues": issues, "upstream": up, "good": res.get("good") or []}
         self.record(item, out)
         sc = f" ({out['score']}/10)" if out["score"] is not None else ""
         if ok:
             self.B.say("review", f"ĐẠT{sc}: {title}")
         else:
             self.B.say("review", f"CHƯA ĐẠT{sc}: {title}: " + " | ".join(issues[:6]))
+        if up:
+            self.B.say("review", f"Lỗi thuộc bước trước (không tính cho phòng này): " + " | ".join(up[:4]))
         self.B.set("review", status="chờ", task="")
         return out
 
+    def head(self, kind):
+        sc = SCOPE.get(kind)
+        return (f"## TIÊU CHÍ\n{CRITERIA.get(kind, '')}\n" + (f"## PHẠM VI (phòng này được đổi gì)\n{sc}\n" if sc else "")
+                + f"## NGƯỠNG ĐẠT: {env('REVIEW_MIN_SCORE', '8.5')}/10\n\n")
+
     def aiText(self, kind, title, text):
         minScore = env("REVIEW_MIN_SCORE", "8.5")
-        user = (f"## BƯỚC: {title}\n## TIÊU CHÍ\n{CRITERIA.get(kind, '')}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n"
+        user = (f"## BƯỚC: {title}\n" + self.head(kind)
                 + (f"## GÓP Ý LẦN TRƯỚC (kiểm từng điểm đã sửa chưa)\n" + "\n".join(f"- {x}" for x in self.prevIssues[:20]) + "\n\n"
                    if getattr(self, "prevIssues", None) else "")
                 + f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}")
@@ -167,7 +194,7 @@ class Gate:
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                 "contents": [{"role": "user", "parts": [
                     {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(open(path, "rb").read()).decode()}},
-                    {"text": f"## TIÊU CHÍ\n{CRITERIA[kind]}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"}]}],
+                    {"text": self.head(kind) + f"## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"}]}],
                 "generationConfig": {"maxOutputTokens": 4096}}
         model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
         res = llm.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
@@ -188,7 +215,7 @@ class Gate:
             parts.append({"text": "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"})
             mime = "image/jpeg" if p.lower().endswith((".jpg", ".jpeg")) else "image/webp" if p.lower().endswith(".webp") else "image/png"
             parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(open(p, "rb").read()).decode()}})
-        parts.append({"text": f"## TIÊU CHÍ\n{CRITERIA[kind]}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"})
+        parts.append({"text": self.head(kind) + f"## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"})
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"maxOutputTokens": 4096}}
         model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
@@ -210,16 +237,19 @@ class Gate:
         return tmp
 
     # ---- vòng làm → duyệt → sửa ----
-    def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None, image=None):
+    def step(self, dept, kind, item, title, make, exists=None, rules=None, material=None, video=None, redo=None, image=None, fixUpstream=None):
         """Phòng `dept` làm `item`; Phòng Duyệt chấm; chưa đạt thì trả về kèm góp ý (tối đa MAX_REDO lần), rồi chặn.
         make(feedback) tạo sản phẩm; exists() cho biết đã có sản phẩm chưa (có rồi thì chấm luôn, không làm lại);
-        redo() dọn sản phẩm cũ trước khi làm lại (vd xóa clip hỏng)."""
+        redo() dọn sản phẩm cũ trước khi làm lại (vd xóa clip hỏng).
+        fixUpstream(issues): lỗi nằm ở bước trước (vd câu thoại trong kịch bản) thì trả đúng phòng đó sửa, rồi phòng này làm lại;
+        không có thì lỗi đó chỉ được ghi chú, không đánh trượt phòng này."""
         if self.passed(item) and (exists is None or exists()):
             return True
         self.B.set(dept, status="đang làm", task=title)
         feedback = None
         have = exists() if exists else False
         maxRedo = agents.maxRedo()
+        history, counts, upFixed = [], [], 0
         for attempt in range(maxRedo + 1):
             if not have or attempt:
                 if attempt and redo:
@@ -227,9 +257,26 @@ class Gate:
                 self.B.say(dept, title + (f" (làm lại lần {attempt}, theo góp ý Phòng Duyệt)" if attempt else ""))
                 make(feedback)
             res = self.judge(kind, item, title, rules, material, video() if video else None, dept=dept, image=image() if image else None)
+            up = res.get("upstream") or []
+            if up and fixUpstream and upFixed < 2:
+                upFixed += 1
+                self.B.say("director", "Lỗi nằm ở bước trước, trả đúng phòng đó sửa: " + " | ".join(up[:3]))
+                fixUpstream(up)
+                feedback = list(res["issues"]) + [f"(Bước trước đã sửa theo góp ý này, làm lại phần liên quan cho khớp) {x}" for x in up]
+                continue
             if res["pass"]:
                 return True
             self.B.data[dept]["redo"] += 1
+            try:
+                history.append(float(res.get("score")))
+            except (TypeError, ValueError):
+                history.append(None)
+            # sửa mãi không lên điểm: dừng sớm hỏi bạn, khỏi tốn thêm lượt
+            counts.append(len(res["issues"]))
+            sc = [x for x in history if x is not None]
+            if (len(sc) >= 3 and max(sc[-2:]) <= max(sc[:-2]) and min(counts[-2:]) >= min(counts[:-2])):
+                feedback = res["issues"]
+                self.block(dept, item, title, [f"Sửa {len(history)} lần mà điểm không lên ({' → '.join(f'{x:g}' for x in sc)}). Góp ý còn lại:"] + feedback)
             if attempt < maxRedo:
                 self.B.say("director", f"Trả {agents.META[dept]['name']} sửa '{title}' kèm góp ý của Phòng Duyệt.")
             feedback = res["issues"]

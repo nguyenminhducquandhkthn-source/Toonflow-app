@@ -100,7 +100,7 @@ def splitScenes(text):
     return parts[0], [p for p in parts[1:] if p.strip()]
 
 
-def breakdownChunked(api, system, user, src, feedback=None):
+def breakdownChunked(api, system, user, src, feedback=None, current=None):
     """Chương dài: bóc từng nhóm cảnh để AI không bị cắt ngang, rồi gộp kết quả.
     Có góp ý của Phòng Duyệt: chỉ bóc lại những cảnh bị nêu tên (các cảnh khác giữ nguyên), và gửi góp ý kèm MỌI nhóm."""
     head, blocks = splitScenes(src)
@@ -113,16 +113,23 @@ def breakdownChunked(api, system, user, src, feedback=None):
         if hit:
             print(f"   chỉ bóc lại {len(hit)} cảnh bị Phòng Duyệt nêu: {', '.join(sid(b) for b in hit)}")
             blocks = hit
+    curNote = lambda g: ""
+    if fb and current:
+        def curNote(g):
+            ids = [m.group(1) for m in (re.match(r"### (C\d+)", b) for b in g) if m]
+            txt = "\n".join(current(c) for c in ids)
+            return ("\n\n## SHOT HIỆN TẠI CỦA CÁC CẢNH NÀY (SỬA TRÊN BẢN NÀY: giữ nguyên shot không bị góp ý, chỉ sửa đúng chỗ bị nêu, "
+                    "đừng làm lại từ đầu)\n" + txt) if txt.strip() else ""
     feedNote = lambda g: ("\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(
         f"- {x}" for x in fb if not re.findall(r"\bC\d+\b", x) or any(f"### {c}" in "".join(g) for c in re.findall(r"\bC\d+\b", x)))) if fb else ""
     if len(blocks) <= SCENES_PER_CALL:
-        return llm.extractJson(llm.call(api, system, prefix + head + "".join(blocks) + feedNote(blocks)))
+        return llm.extractJson(llm.call(api, system, prefix + head + "".join(blocks) + curNote(blocks) + feedNote(blocks)))
     merged, prev = {"scenes": [], "shots": [], "missingAssets": []}, ""
     groups = [blocks[i:i + SCENES_PER_CALL] for i in range(0, len(blocks), SCENES_PER_CALL)]
     for n, g in enumerate(groups, 1):
         print(f"   bóc nhóm cảnh {n}/{len(groups)} ({len(g)} cảnh)")
         note = f"\n\n## SHOT CUỐI CỦA NHÓM TRƯỚC (đừng lặp cỡ cảnh + góc máy)\n{prev}" if prev else ""
-        data = llm.extractJson(llm.call(api, system, prefix + head + "".join(g) + note + feedNote(g)))
+        data = llm.extractJson(llm.call(api, system, prefix + head + "".join(g) + note + curNote(g) + feedNote(g)))
         merged["scenes"] += data.get("scenes", [])
         merged["shots"] += data.get("shots", [])
         merged["missingAssets"] += [m for m in data.get("missingAssets", []) if m not in merged["missingAssets"]]
@@ -132,21 +139,50 @@ def breakdownChunked(api, system, user, src, feedback=None):
 
 def cmdAi(a):
     system, user = buildStage(a.stage, a.folder, a.file)
-    if getattr(a, "feedback", None) and a.stage != "breakdown":  # breakdown tự gắn góp ý theo từng nhóm cảnh
-        user += "\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(f"- {x}" for x in a.feedback)
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = folderOf(a.folder)
+    fb = getattr(a, "feedback", None)
+    scriptOut = os.path.join(base, "kichBan", f"{name[6:] if name.startswith('dan_y_') else name + '_kichban'}.md")
+    if fb and a.stage != "breakdown":
+        # làm lại = SỬA trên bản cũ (giữ phần đã tốt), không viết lại từ đầu rồi lặp lại lỗi cũ
+        prevPath = scriptOut if a.stage == "script" else os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
+        if os.path.exists(prevPath):
+            user += ("\n\n## BẢN HIỆN TẠI (SỬA TRÊN BẢN NÀY: giữ nguyên mọi phần không bị góp ý, chỉ sửa đúng chỗ bị nêu, "
+                     "trả về TOÀN BỘ bản đã sửa đúng định dạng như cũ)\n" + open(prevPath, encoding="utf-8").read()[:120000])
+        user += "\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(f"- {x}" for x in fb)
     if a.stage == "script":
         text = llm.call(a.api, system, user)
-        out = os.path.join(base, "kichBan", f"{name[6:] if name.startswith('dan_y_') else name + '_kichban'}.md")
+        out = scriptOut
+        if os.path.exists(out):
+            os.makedirs(os.path.join(base, "kichBan", "_cu"), exist_ok=True)
+            shutil.copy2(out, os.path.join(base, "kichBan", "_cu", f"{os.path.basename(out)[:-3]}_{time.strftime('%Y%m%d_%H%M%S')}.md"))
         open(out, "w", encoding="utf-8").write(text)
         return print(f"Đã lưu kịch bản: {out}")
     if a.stage == "breakdown":
-        data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read(), getattr(a, "feedback", None))
-        core.scopeIds(data, chapterOf(name))
+        ch = chapterOf(name)
+        film = core.loadFilm(xlsxOf(a.folder))
+
+        def current(c):  # shot đang có của cảnh c (để sửa tiếp thay vì bóc lại từ đầu)
+            sc = f"{ch}-{c}" if ch else c
+            rows = [s for s in film["shots"] if s["scene"] == sc]
+            return "\n".join(json.dumps({k: s.get(k) for k in ("id", "start", "end", "size", "angle", "move", "lens", "depth", "light", "fx",
+                                                              "char1", "char2", "action", "env", "audioType", "speaker", "line", "sfx")},
+                                         ensure_ascii=False, default=str) for s in rows)
+        data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read(), fb, current)
+        core.scopeIds(data, ch)
     else:
         data = llm.extractJson(llm.call(a.api, system, user))
     out = os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
+    if a.stage == "breakdown" and fb and os.path.exists(out):
+        # chỉ bóc lại vài cảnh: gộp vào file cũ, giữ các cảnh khác
+        try:
+            old = json.load(open(out, encoding="utf-8"))
+            new = {s.get("id") for s in data.get("scenes", [])} | {s.get("scene") for s in data.get("shots", [])}
+            data = {"scenes": [x for x in old.get("scenes", []) if x.get("id") not in new] + data.get("scenes", []),
+                    "shots": [x for x in old.get("shots", []) if x.get("scene") not in new] + data.get("shots", []),
+                    "missingAssets": list(dict.fromkeys((old.get("missingAssets") or []) + (data.get("missingAssets") or [])))}
+        except Exception:
+            pass
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print(f"Đã lưu {out}")
     doImport(a.folder, data)
@@ -371,6 +407,17 @@ def runTeam(a, B):
 
     # 4. Đạo diễn hình ảnh: micro-shot từng chương, rồi xuất prompt
     step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
+    def fixScript(stem, up):
+        """Phòng Duyệt thấy lỗi nằm trong KỊCH BẢN (vd câu thoại) khi chấm micro-shot: Biên kịch sửa đúng chỗ đó
+        (sửa trên bản cũ, giữ phần khác), không làm mất bản bóc shot của các cảnh khác."""
+        src = os.path.join(kb, f"dan_y_{stem}.md")
+        if not os.path.exists(src):
+            return B.say("writer", f"Không thấy dàn ý {stem} để sửa kịch bản, bỏ qua: " + " | ".join(up[:2]))
+        B.set("writer", status="đang làm", task=f"Sửa kịch bản {stem} theo Phòng Duyệt")
+        B.say("writer", f"Sửa kịch bản {stem}: " + " | ".join(up[:3]))
+        cmdAi(ns(stage="script", file=src, feedback=["CHỈ sửa đúng các chỗ sau, mọi câu khác giữ NGUYÊN VĂN: " + x for x in up]))
+        B.set("writer", status="xong", task="")
+
     for n, f in enumerate(files, 1):
         B.set("dop", done=n - 1, total=len(files))
         stem, path = os.path.splitext(f)[0], os.path.join(kb, f)
@@ -381,7 +428,8 @@ def runTeam(a, B):
         G.step("dop", "shots", f"shots:{stem}", f"Micro-shot {stem}",
                make=lambda fb, path=path, stem=stem: (cmdAi(ns(stage="breakdown", file=path, feedback=fb)), remade.add(stem)),
                exists=lambda stem=stem: os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo,
-               rules=rules, material=lambda stem=stem: shotsText(loadF(), stem))
+               rules=rules, material=lambda stem=stem: shotsText(loadF(), stem),
+               fixUpstream=lambda up, stem=stem: fixScript(stem, up))
     B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
     if remade:
