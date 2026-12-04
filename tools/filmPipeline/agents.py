@@ -136,12 +136,15 @@ def qaAssets(film):
 def qaBreakdown(scriptPath, film, errors):
     """Micro-shot của một chương: đủ cảnh như kịch bản, không có lỗi quy tắc."""
     txt = open(scriptPath, encoding="utf-8").read()
-    want = re.findall(r"(?m)^### (C\d+)", txt)
+    m = re.search(r"(CH\d+)", os.path.basename(scriptPath))
+    pre = m.group(1) + "-" if m else ""
+    want = [pre + c for c in re.findall(r"(?m)^### (C\d+)", txt)]
     have = {s["scene"] for s in film["shots"]}
     issues = []
     miss = [c for c in want if c not in have]
     if miss:
         issues.append(f"Thiếu micro-shot cho cảnh: {', '.join(miss)}.")
-    mine = [e for e in errors if e.split(":")[0].split("-")[0] in want or e.split(":")[0] in want]
+    own = lambda e: e.split(":")[0].startswith(pre) if pre else (e.split(":")[0].split("-")[0] in want or e.split(":")[0] in want)
+    mine = [e for e in errors if own(e)]
     issues += mine[:15]
     return issues

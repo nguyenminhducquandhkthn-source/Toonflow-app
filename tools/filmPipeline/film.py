@@ -143,12 +143,19 @@ def cmdAi(a):
         return print(f"Đã lưu kịch bản: {out}")
     if a.stage == "breakdown":
         data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read(), getattr(a, "feedback", None))
+        core.scopeIds(data, chapterOf(name))
     else:
         data = llm.extractJson(llm.call(a.api, system, user))
     out = os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print(f"Đã lưu {out}")
     doImport(a.folder, data)
+
+
+def chapterOf(name):
+    """CH02 / CH02_kichban / dan_y_CH02 → CH02 (rỗng nếu tên tệp không theo mẫu chương)."""
+    m = re.search(r"(CH\d+)", name or "")
+    return m.group(1) if m else ""
 
 
 def ideaOf(base, idea=None):
@@ -531,8 +538,10 @@ def cmdCleanShots(a):
     order = {c["id"]: i for i, c in enumerate(core.loadFilm(xlsx)["chapters"])}
     files = sorted(glob.glob(os.path.join(base, "aiOutput", "*_breakdown.json")),
                    key=lambda p: (order.get(os.path.basename(p).split("_")[0], 999), p))
+    core.clearShots(xlsx)  # nhập lại từ đầu: cảnh/shot của mỗi chương mang tiền tố chương, không còn đè nhau
     for p in files:
-        counts = core.importAiJson(xlsx, json.load(open(p, encoding="utf-8")))
+        data = core.scopeIds(json.load(open(p, encoding="utf-8")), chapterOf(os.path.basename(p)))
+        counts = core.importAiJson(xlsx, data)
         print("Nhập lại", os.path.basename(p), counts)
     G = review.Gate(base, agents.Board(base), None)
     G.forget("shots")

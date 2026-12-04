@@ -123,6 +123,33 @@ def newFilm(folder):
     return dst
 
 
+def scopeIds(data, chapter):
+    """Mỗi chương tự đánh số cảnh (C14…) nên mã có thể trùng giữa các chương: gắn tiền tố chương
+    (C14 → CH02-C14, C14-03 → CH02-C14-03) để chương này không bao giờ ghi đè cảnh/shot của chương khác."""
+    if not chapter:
+        return data
+    sc = lambda x: x if not x or str(x).startswith(chapter + "-") else f"{chapter}-{x}"
+    for s in data.get("scenes") or []:
+        s["id"], s["chapter"] = sc(s.get("id")), chapter
+    for s in data.get("shots") or []:
+        s["id"], s["scene"] = sc(s.get("id")), sc(s.get("scene"))
+    return data
+
+
+def clearShots(xlsxPath):
+    """Xóa trắng dữ liệu tab CANH và SHOT_LIST (giữ công thức, định dạng) trước khi nhập lại toàn bộ."""
+    wb = load_workbook(xlsxPath)
+    for r in range(2, wb["CANH"].max_row + 1):
+        for c in range(1, len(sceneFields) + 1):
+            wb["CANH"].cell(r, c).value = None
+    ws = wb["SHOT_LIST"]
+    for r in range(2, ws.max_row + 1):
+        for c in list(range(1, 24)) + [27, 29]:
+            if c != 5:
+                ws.cell(r, c).value = None
+    wb.save(xlsxPath)
+
+
 def importAiJson(xlsxPath, data):
     """Ghi assets / scenes / shots (JSON do Claude/Gemini trả về) vào Sheet.
     Cảnh nào có trong JSON thì shot cũ của cảnh đó bị thay; asset/cảnh trùng mã thì cập nhật."""
