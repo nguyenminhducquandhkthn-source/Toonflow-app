@@ -138,7 +138,7 @@ def importAiJson(xlsxPath, data):
                 r, nextRow = nextRow, nextRow + 1
             for i, f in enumerate(fields):
                 if f and f in it:
-                    ws.cell(r, firstCol + i, it[f] if it[f] != "" else None)
+                    ws.cell(r, firstCol + i).value = it[f] if it[f] != "" else None  # gán .value: ws.cell(r, c, None) KHÔNG xóa ô cũ
         return len(items)
 
     assets = data.get("assets") or [{k: c[k] for k in ("tag", "type", "name", "note") if k in c} for c in data.get("cast", [])]
@@ -150,6 +150,25 @@ def importAiJson(xlsxPath, data):
     if data.get("scenes"):
         counts["scenes"] = upsert(wb["CANH"], sceneFields, data["scenes"])
     if data.get("shots"):
+        # shot dài hơn giới hạn một clip: tự chia đôi (C130-08 → C130-08a, C130-08b), đổi cỡ cảnh phần sau nếu được
+        split = []
+        for s in data["shots"]:
+            try:
+                st, en = float(s.get("start") or 0), float(s.get("end") or 0)
+            except (TypeError, ValueError):
+                split.append(s)
+                continue
+            if en - st <= maxClip() or en <= st:
+                split.append(s)
+                continue
+            k = int(-(-(en - st) // maxClip()))
+            step = round((en - st) / k, 2)
+            for i in range(k):
+                part = dict(s, id=f"{s.get('id')}{'abcdefgh'[i]}", start=round(st + i * step, 2), end=round(en if i == k - 1 else st + (i + 1) * step, 2))
+                if i and s.get("line"):
+                    part["line"] = ""  # thoại để ở phần đầu, tránh đọc 2 lần
+                split.append(part)
+        data["shots"] = split
         ws = wb["SHOT_LIST"]
         newScenes = {s["scene"] for s in data["shots"]}
         keep = []
@@ -170,9 +189,9 @@ def importAiJson(xlsxPath, data):
                 if c == 5:
                     continue
                 v = vals[c - 1]
-                ws.cell(r, c, None if v == "" else v)
-            ws.cell(r, 27, vals[23])
-            ws.cell(r, 29, vals[24])
+                ws.cell(r, c).value = None if v == "" else v
+            ws.cell(r, 27).value = vals[23]
+            ws.cell(r, 29).value = vals[24]
         counts["shots"] = len(data["shots"])
     wb.save(xlsxPath)
     return counts
@@ -329,8 +348,12 @@ def checkRules(film, lib):
     tags = set(film["assets"])
     sceneIds = {s["id"] for s in film["scenes"]}
     byScene = defaultdict(list)
+    seenIds = set()
     for s in film["shots"]:
         byScene[s["scene"]].append(s)
+        if s["id"] in seenIds:
+            errors.append(f"{s['id']}: mã shot bị trùng trong SHOT_LIST")
+        seenIds.add(s["id"])
         if s["scene"] not in sceneIds:
             errors.append(f"{s['id']}: cảnh {s['scene']} chưa có trong tab CANH")
         for f in codeFields:

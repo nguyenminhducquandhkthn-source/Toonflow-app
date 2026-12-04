@@ -17,7 +17,7 @@
   python film.py video  phim/TenPhim [--mode ch1|all]     tạo video từng clip bằng Gemini Omni Flash
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
-import argparse, csv, datetime, json, os, re, sys, time, urllib.request
+import argparse, csv, datetime, glob, json, os, re, shutil, sys, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agents, art, capcut, core, flow, llm, publish, review, sound, video
 
@@ -100,18 +100,29 @@ def splitScenes(text):
     return parts[0], [p for p in parts[1:] if p.strip()]
 
 
-def breakdownChunked(api, system, user, src):
-    """Chương dài: bóc từng nhóm cảnh để AI không bị cắt ngang, rồi gộp kết quả."""
+def breakdownChunked(api, system, user, src, feedback=None):
+    """Chương dài: bóc từng nhóm cảnh để AI không bị cắt ngang, rồi gộp kết quả.
+    Có góp ý của Phòng Duyệt: chỉ bóc lại những cảnh bị nêu tên (các cảnh khác giữ nguyên), và gửi góp ý kèm MỌI nhóm."""
     head, blocks = splitScenes(src)
-    if len(blocks) <= SCENES_PER_CALL:
-        return llm.extractJson(llm.call(api, system, user))
     prefix = user[:user.rfind(src)]
+    fb = list(feedback or [])
+    if fb:
+        named = set(re.findall(r"\bC\d+\b", " ".join(fb)))
+        sid = lambda b: (re.match(r"### (C\d+)", b) or [None, None])[1]
+        hit = [b for b in blocks if sid(b) in named]
+        if hit:
+            print(f"   chỉ bóc lại {len(hit)} cảnh bị Phòng Duyệt nêu: {', '.join(sid(b) for b in hit)}")
+            blocks = hit
+    feedNote = lambda g: ("\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(
+        f"- {x}" for x in fb if not re.findall(r"\bC\d+\b", x) or any(f"### {c}" in "".join(g) for c in re.findall(r"\bC\d+\b", x)))) if fb else ""
+    if len(blocks) <= SCENES_PER_CALL:
+        return llm.extractJson(llm.call(api, system, prefix + head + "".join(blocks) + feedNote(blocks)))
     merged, prev = {"scenes": [], "shots": [], "missingAssets": []}, ""
     groups = [blocks[i:i + SCENES_PER_CALL] for i in range(0, len(blocks), SCENES_PER_CALL)]
     for n, g in enumerate(groups, 1):
         print(f"   bóc nhóm cảnh {n}/{len(groups)} ({len(g)} cảnh)")
         note = f"\n\n## SHOT CUỐI CỦA NHÓM TRƯỚC (đừng lặp cỡ cảnh + góc máy)\n{prev}" if prev else ""
-        data = llm.extractJson(llm.call(api, system, prefix + head + "".join(g) + note))
+        data = llm.extractJson(llm.call(api, system, prefix + head + "".join(g) + note + feedNote(g)))
         merged["scenes"] += data.get("scenes", [])
         merged["shots"] += data.get("shots", [])
         merged["missingAssets"] += [m for m in data.get("missingAssets", []) if m not in merged["missingAssets"]]
@@ -121,7 +132,7 @@ def breakdownChunked(api, system, user, src):
 
 def cmdAi(a):
     system, user = buildStage(a.stage, a.folder, a.file)
-    if getattr(a, "feedback", None):
+    if getattr(a, "feedback", None) and a.stage != "breakdown":  # breakdown tự gắn góp ý theo từng nhóm cảnh
         user += "\n\n## GÓP Ý CỦA PHÒNG DUYỆT (lần trước CHƯA ĐẠT, sửa đúng các điểm này)\n" + "\n".join(f"- {x}" for x in a.feedback)
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = folderOf(a.folder)
@@ -131,7 +142,7 @@ def cmdAi(a):
         open(out, "w", encoding="utf-8").write(text)
         return print(f"Đã lưu kịch bản: {out}")
     if a.stage == "breakdown":
-        data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read())
+        data = breakdownChunked(a.api, system, user, open(a.file, encoding="utf-8").read(), getattr(a, "feedback", None))
     else:
         data = llm.extractJson(llm.call(a.api, system, user))
     out = os.path.join(base, "aiOutput", f"{name}_{a.stage}.json")
@@ -510,6 +521,25 @@ def cmdImport(a):
     doImport(a.folder, llm.extractJson(open(a.json, encoding="utf-8").read()))
 
 
+def cmdCleanShots(a):
+    """Làm sạch SHOT_LIST: nhập lại mọi aiOutput/*_breakdown.json (sao lưu film.xlsx trước) và xóa kết quả chấm shot cũ
+    để Phòng Duyệt chấm lại trên dữ liệu sạch. Dùng một lần sau bản sửa lỗi ô cũ không bị xóa khi nhập."""
+    base, xlsx = folderOf(a.folder), xlsxOf(a.folder)
+    bak = xlsx[:-5] + time.strftime("_truocLamSach_%Y%m%d_%H%M%S.xlsx")
+    shutil.copy2(xlsx, bak)
+    print("Đã sao lưu:", bak)
+    order = {c["id"]: i for i, c in enumerate(core.loadFilm(xlsx)["chapters"])}
+    files = sorted(glob.glob(os.path.join(base, "aiOutput", "*_breakdown.json")),
+                   key=lambda p: (order.get(os.path.basename(p).split("_")[0], 999), p))
+    for p in files:
+        counts = core.importAiJson(xlsx, json.load(open(p, encoding="utf-8")))
+        print("Nhập lại", os.path.basename(p), counts)
+    G = review.Gate(base, agents.Board(base), None)
+    G.forget("shots")
+    print("Đã xóa kết quả chấm micro-shot cũ; bấm ▶ Chạy hết để Phòng Duyệt chấm lại.")
+    return cmdCheck(a)
+
+
 def cmdCheck(a):
     errors, warns = core.checkRules(core.loadFilm(xlsxOf(a.folder)), core.loadLibrary())
     for e in errors:
@@ -564,6 +594,7 @@ def main():
     x = sp.add_parser("research"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdResearch)
     x = sp.add_parser("import"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdImport)
     x = sp.add_parser("check"); x.add_argument("folder"); x.set_defaults(fn=cmdCheck)
+    x = sp.add_parser("cleanshots"); x.add_argument("folder"); x.set_defaults(fn=cmdCleanShots)
     x = sp.add_parser("build"); x.add_argument("folder"); x.add_argument("--out"); x.set_defaults(fn=cmdBuild)
     x = sp.add_parser("voice"); x.add_argument("folder"); x.set_defaults(fn=cmdVoice)
     x = sp.add_parser("video"); x.add_argument("folder"); x.add_argument("--mode", choices=["ch1", "all"], default=None)
