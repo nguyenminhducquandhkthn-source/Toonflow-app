@@ -83,13 +83,17 @@ def loadFilm(xlsxPath):
         s["start"] = float(s["start"] or 0)
         s["end"] = float(s["end"] or 0)
         s["pause"] = float(s["pause"] or 0)
-    return dict(
-        style=style,
-        chapters=chapters,
-        assets={a["tag"]: a for a in readRows(wb["ASSET_BIBLE"], assetFields)},
-        scenes=readRows(wb["CANH"], sceneFields),
-        shots=shots,
-    )
+    assets = {a["tag"]: a for a in readRows(wb["ASSET_BIBLE"], assetFields)}
+    scenes = readRows(wb["CANH"], sceneFields)
+    for sc in scenes:
+        # AI đôi khi ghi 2 bối cảnh gộp ("A / B"): lấy tag đầu tiên có trong ASSET_BIBLE (mỗi cảnh một bối cảnh)
+        loc = sc.get("location") or ""
+        if loc and loc not in assets:
+            parts = [x.strip() for x in re.split(r"[/,;|+]| và | and ", loc) if x.strip()]
+            known = [x for x in parts if x in assets]
+            if known:
+                sc["location"] = known[0]
+    return dict(style=style, chapters=chapters, assets=assets, scenes=scenes, shots=shots)
 
 
 def newFilm(folder):

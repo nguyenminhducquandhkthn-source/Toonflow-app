@@ -38,8 +38,17 @@ class Board:
     def save(self):
         with self.lock:
             tmp = self.path + ".tmp"
-            json.dump(self.data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False, indent=1)
+            # Windows: tệp đang bị app đọc, diệt virus hay OneDrive giữ thì đổi tên bị "Access is denied": thử lại,
+            # vẫn không được thì bỏ qua lần lưu này (bảng trạng thái không đáng để dừng cả phim)
+            for i in range(20):
+                try:
+                    os.replace(tmp, self.path)
+                    return
+                except PermissionError:
+                    time.sleep(0.25)
+            print("   (Chưa lưu được agents.json vì tệp đang bị chương trình khác giữ; sẽ lưu lại ở lần sau)")
 
     def start(self):
         for v in self.data.values():

@@ -503,7 +503,8 @@ class Handler(BaseHTTPRequestHandler):
             if p[2] == "agents":
                 import agents
                 try:
-                    data = json.load(open(os.path.join(filmPath(name), "agents.json"), encoding="utf-8"))
+                    with open(os.path.join(filmPath(name), "agents.json"), encoding="utf-8") as f:
+                        data = json.load(f)
                 except Exception:
                     data = {}
                 return self.send(200, {"meta": [dict(key=k, emoji=e, name=n, role=r) for k, e, n, r in agents.AGENTS], "state": data})
