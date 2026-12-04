@@ -333,6 +333,9 @@ def runTeam(a, B):
         if not flow.gflowCmd():
             G.block("camera", "setup:gflow", "Cài công cụ điều khiển Flow", ["Máy chưa có gflow-cli."], kind="setup",
                     action="Cài gflow-cli (xem 🧰 Công cụ › Google Flow), đăng nhập tài khoản Flow, rồi bấm ▶ Chạy hết.")
+        if not flow.hasProfile():
+            G.block("camera", "setup:flowlogin", "Đăng nhập tài khoản Flow", ["Máy chưa đăng nhập tài khoản Flow nào."], kind="login",
+                    action="Bấm 🔑 Đăng nhập tài khoản Flow (thẻ 5), đặt tên hồ sơ (vd acc1) và tự đăng nhập Google, rồi bấm ▶ Chạy hết.")
 
     def guarded(dept, item, title, fn):
         """Gọi Flow; hết credit/lượt hoặc hết phiên đăng nhập thì DỪNG và báo bạn đổi tài khoản."""

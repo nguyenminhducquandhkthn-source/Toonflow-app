@@ -77,6 +77,15 @@ def credits():
     return None
 
 
+def hasProfile():
+    """Máy đã đăng nhập ít nhất một hồ sơ Flow chưa (False khi gflow báo "No profiles found")."""
+    try:
+        r = run(["auth", "list"], timeout=120)
+    except Exception:
+        return True  # không đọc được thì để lệnh tạo ảnh/video tự báo lỗi
+    return "no profiles" not in ((r.stdout or "") + (r.stderr or "")).lower()
+
+
 def login(profile):
     """Mở Chrome để bạn đăng nhập tài khoản Google có Flow (bạn tự nhập mật khẩu)."""
     args = ["auth", "login", "--browser", "chrome"] + (["--profile", profile] if profile else [])
