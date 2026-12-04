@@ -87,7 +87,7 @@ toolSchema = [
         {"key": "OMNI_MODEL", "label": "Model", "ph": "gemini-omni-1.2-flash"}]},
     {"id": "review", "name": "Phòng Duyệt", "fields": [
         {"key": "REVIEW_AI", "label": "Chấm bằng AI sau mỗi bước: on / off (off = chỉ kiểm tra quy tắc)", "ph": "on"},
-        {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10). Mặc định 10: phải sửa đến khi đủ 10 điểm", "ph": "10"},
+        {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10). Phòng Duyệt chấm cả lỗi lẫn khả năng viral (hook, giữ chân, tò mò)", "ph": "8.5"},
         {"key": "REVIEW_MAX_REDO", "label": "Số lần trả về sửa tối đa mỗi mục, quá thì dừng hỏi bạn", "ph": "5"},
         {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-2.5-flash"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [

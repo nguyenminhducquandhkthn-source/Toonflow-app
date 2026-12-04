@@ -25,7 +25,22 @@ CRITERIA = {
     "publish": "Tiêu đề ≤100 ký tự, chứa từ khóa chính, gây tò mò nhưng không lừa người xem; mô tả có mốc chương bắt đầu 00:00; tag đúng chủ đề (tổng ≤500 ký tự); thumbnail rõ một ý; hợp chính sách YouTube.",
 }
 
-SYSTEM = """Bạn là trưởng PHÒNG DUYỆT của một xưởng phim AI làm phim dài cho YouTube.
+# Mục tiêu chung: phim phải có khả năng VIRAL trên YouTube (người xem bấm vào, xem lâu, chia sẻ), không phải điểm số tròn.
+VIRAL = {
+    "research": "Chủ đề có bằng chứng viral: video đối thủ cùng đề tài vượt trội lượt xem so với kênh (outlier), từ khóa đang lên, góc kể MỚI mà đối thủ chưa khai thác.",
+    "outline": "Hook 30 giây đầu gây tò mò mạnh; cứ 2–3 phút có một câu hỏi/bí ẩn mới giữ chân; có cao trào cảm xúc và cú ngoặt; kết khiến người xem muốn bình luận, chia sẻ.",
+    "script": "Câu mở chương kéo người xem ngay trong 10–15 giây; cuối chương có cliffhanger; không đoạn nào lê thê quá 60 giây không có sự kiện, cảm xúc hay thông tin mới; có khoảnh khắc đáng trích làm Short.",
+    "shots": "Shot mở chương ấn tượng thị giác; có khoảnh khắc 'wow' dùng được làm thumbnail/Short; nhịp hình phục vụ giữ chân (không đều đều).",
+    "frame": "Khung hình đủ đẹp và kịch tính để dừng tay người lướt (dùng được làm thumbnail).",
+    "clip": "Chuyển động hấp dẫn, có điện ảnh, không gây cảm giác AI rẻ tiền làm người xem bỏ đi.",
+    "edit": "Nhịp cắt giữ chân: 30 giây đầu dồn dập, không khoảng chết, nhạc đẩy cảm xúc đúng chỗ.",
+    "publish": "Tiêu đề + thumbnail tạo khoảng trống tò mò (curiosity gap) khiến muốn bấm, nhưng đúng nội dung; 2 dòng đầu mô tả cũng là hook.",
+}
+for k, v in VIRAL.items():
+    CRITERIA[k] = CRITERIA[k] + " KHẢ NĂNG VIRAL: " + v
+
+SYSTEM = """Bạn là trưởng PHÒNG DUYỆT của một xưởng phim AI làm phim dài cho YouTube. Mục tiêu của xưởng: mỗi phim phải có khả năng VIRAL
+(tỉ lệ bấm cao, người xem ở lại lâu, muốn chia sẻ). Chấm cả lỗi kỹ thuật lẫn sức hút với người xem.
 Nhiệm vụ: chấm kết quả một bước, tìm LỖI và chỗ CHƯA HAY, rồi góp ý cụ thể để phòng phụ trách sửa.
 Khắt khe nhưng công bằng: chỉ đánh trượt khi có lỗi thật hoặc chất lượng dưới mức phát hành được.
 Mỗi góp ý phải chỉ rõ vị trí (chương/cảnh/shot/asset) và cách sửa, viết bằng tiếng Việt.
@@ -132,7 +147,7 @@ class Gate:
         return out
 
     def aiText(self, kind, title, text):
-        minScore = env("REVIEW_MIN_SCORE", "10")
+        minScore = env("REVIEW_MIN_SCORE", "8.5")
         user = (f"## BƯỚC: {title}\n## TIÊU CHÍ\n{CRITERIA.get(kind, '')}\n## NGƯỠNG ĐẠT: {minScore}/10\n\n"
                 + (f"## GÓP Ý LẦN TRƯỚC (kiểm từng điểm đã sửa chưa)\n" + "\n".join(f"- {x}" for x in self.prevIssues[:20]) + "\n\n"
                    if getattr(self, "prevIssues", None) else "")
@@ -148,7 +163,7 @@ class Gate:
             raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem clip.")
         if os.path.getsize(path) > 18 * 1024 * 1024:
             path = self.shrink(path)
-        minScore = env("REVIEW_MIN_SCORE", "10")
+        minScore = env("REVIEW_MIN_SCORE", "8.5")
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                 "contents": [{"role": "user", "parts": [
                     {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(open(path, "rb").read()).decode()}},
@@ -167,7 +182,7 @@ class Gate:
         key = env("GEMINI_API_KEY")
         if not key:
             raise RuntimeError("Chưa có khóa Gemini để Phòng Duyệt xem ảnh.")
-        minScore = env("REVIEW_MIN_SCORE", "10")
+        minScore = env("REVIEW_MIN_SCORE", "8.5")
         parts = []
         for i, p in enumerate(paths):
             parts.append({"text": "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"})
