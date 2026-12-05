@@ -290,7 +290,7 @@ SOFTEN = (" Depict it in a restrained, non-graphic, cinematic way: no blood, no 
 
 
 _plocks = {}
-_learn = {"oneRef": False, "noProject": False}  # đã thấy Flow chỉ chạy khi 1 ảnh tham chiếu / ngoài dự án chung: các lệnh sau làm vậy luôn
+_learn = {"oneRef": False, "noProject": False, "since": 0}  # đã thấy Flow chỉ chạy khi 1 ảnh tham chiếu / ngoài dự án chung: các lệnh sau làm vậy luôn
 
 
 def profLock(args):
@@ -306,6 +306,12 @@ def gen(args, dst, what, timeout=1800):
     args = list(args)
     softened = converted = reproj = False
     stuck = 0  # số lần gflow kẹt khi thao tác bảng cài đặt Flow (exit 1, TimeoutError)
+    with _projLock:
+        if _learn["oneRef"] or _learn["noProject"]:
+            _learn["since"] += 1
+            if _learn["since"] > 25:  # cứ ~25 ảnh thử lại cách đầy đủ (nhiều ảnh tham chiếu, trong dự án chung): Flow có thể đã hết kẹt
+                _learn.update(oneRef=False, noProject=False, since=0)
+                print("   (thử lại cách vẽ đầy đủ: nhiều ảnh tham chiếu, trong dự án chung)", flush=True)
     if _learn["oneRef"]:
         refs = [j for j, a in enumerate(args) if a == "--ref"]
         for j in reversed(refs[1:]):
