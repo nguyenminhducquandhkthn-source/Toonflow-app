@@ -486,7 +486,7 @@ def runTeam(a, B):
                         lambda: flow.generateImage(prompt + (" Fix: " + "; ".join(fb) if fb else ""), dst, aspect="1:1" if k == "prop" else "16:9"))
                 remadeRefs.add(tag)
             G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
-                   exists=lambda dst=dst: os.path.exists(dst), rules=lambda dst=dst: art.checkImage(dst),
+                   exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
                    image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
                    redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst))
         B.set("art", done=len(picks), total=len(picks))
@@ -512,7 +512,7 @@ def runTeam(a, B):
                     os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
                     G.forget(f"clip:{c['id']}")
             G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
-                   exists=lambda fp=fp: os.path.exists(fp), rules=lambda fp=fp: art.checkImage(fp),
+                   exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
                    image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
                    redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp))
     B.set("dop", status="xong", done=len(files), total=len(files))

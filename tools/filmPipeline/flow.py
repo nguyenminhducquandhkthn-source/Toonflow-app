@@ -103,10 +103,38 @@ def snapDuration(model, seconds):
     return min(15, max(3, s))
 
 
+def adopt(text, dst):
+    """gflow chạy được nhưng ghi ra tệp khác tên (vd Flow trả JPEG cho tên .png → LUCIO.jpg): đưa về đúng dst.
+    Ảnh thì đổi sang đúng định dạng của dst bằng Pillow nếu có; không có thì giữ nguyên byte (app tự nhận định dạng theo nội dung)."""
+    import glob, re as _re
+    cands = []
+    for q in _re.findall(r'"local_path"\s*:\s*("(?:[^"\\]|\\.)*")', text):
+        try:
+            cands.append(json.loads(q))
+        except ValueError:
+            pass
+    cands += glob.glob(os.path.splitext(dst)[0] + ".*")
+    src = next((p for p in cands if os.path.exists(p) and os.path.abspath(p) != os.path.abspath(dst)), None)
+    if not src:
+        return False
+    if os.path.splitext(src)[1].lower() != os.path.splitext(dst)[1].lower() and dst.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        try:
+            from PIL import Image
+            Image.open(src).save(dst)
+            os.remove(src)
+            return True
+        except Exception:
+            pass
+    os.replace(src, dst)
+    return True
+
+
 def failed(r, dst, what="video"):
     """Đọc kết quả gflow: ổn thì về, hết credit/lượt thì OutOfCredit, hết phiên thì NeedLogin, còn lại RuntimeError."""
     text = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0 and os.path.exists(dst):
+        return
+    if r.returncode == 0 and adopt(text, dst):
         return
     if r.returncode == 3:
         raise NeedLogin("Phiên đăng nhập Flow đã hết hạn.")

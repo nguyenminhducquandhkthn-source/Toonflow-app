@@ -218,8 +218,10 @@ class Gate:
         parts = []
         for i, p in enumerate(paths):
             parts.append({"text": "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"})
-            mime = "image/jpeg" if p.lower().endswith((".jpg", ".jpeg")) else "image/webp" if p.lower().endswith(".webp") else "image/png"
-            parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(open(p, "rb").read()).decode()}})
+            raw = open(p, "rb").read()
+            # nhận định dạng theo nội dung (Flow có thể trả JPEG dù tên tệp là .png)
+            mime = ("image/jpeg" if raw[:3] == b"\xff\xd8\xff" else "image/webp" if raw[8:12] == b"WEBP" else "image/png")
+            parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode()}})
         parts.append({"text": self.head(kind) + f"## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"})
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"maxOutputTokens": 4096}}
