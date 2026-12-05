@@ -121,7 +121,8 @@ def loadConfig():
 def applyConfig(cfg):
     for k in keyNames:
         if cfg.get(k):
-            os.environ[k] = cfg[k]
+            # bỏ ký tự ẩn hay dính theo khi chép từ YouTube/web (U+200B…U+206F, U+FEFF)
+            os.environ[k] = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", str(cfg[k])).strip()
         else:
             os.environ.pop(k, None)
 
