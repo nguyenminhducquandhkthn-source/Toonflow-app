@@ -496,6 +496,44 @@ def runTeam(a, B):
         n = flow.pool().size() + 1
         return max(1, min(n, int(os.environ.get("REVIEW_WORKERS", "4") or 4) + 1))
 
+    def makeAllThenReview(items, do, have, dept, what):
+        """Ảnh: VẼ HẾT trước (Flow làm liền một mạch), rồi Phòng Duyệt chấm một lượt nhiều bản cùng lúc; bản chưa đạt mới vẽ lại.
+        Hết lượt/credit Flow giữa chừng thì vẫn chấm những ảnh đã có, rồi mới dừng chờ (lượt ảnh hồi theo ngày).
+        IMAGE_BATCH=off: làm như cũ (vẽ xong ảnh nào chấm ảnh đó)."""
+        if os.environ.get("IMAGE_BATCH", "on").strip().lower() == "off":
+            G.parallel(items, do, flowWorkers())
+            return
+        B.say(dept, f"Lượt 1: vẽ hết {what} còn thiếu, chưa chấm")
+        held = None
+        bp = os.path.join(base, "review", "blocked.json")
+
+        def gen1(it):
+            try:
+                do(it, True)
+            except review.Blocked:
+                info = json.load(open(bp, encoding="utf-8")) if os.path.exists(bp) else {}
+                if info.get("kind") in ("credit", "login") or info.get("item") == "setup:gflow":
+                    raise
+                if os.path.exists(bp):
+                    os.remove(bp)  # một ảnh lỗi riêng lẻ: bỏ qua, vẽ lại ở lượt cuối
+                print(f"   (bỏ qua tạm 1 {what} lỗi, sẽ vẽ lại sau: {'; '.join(info.get('issues') or [])[:200]})", flush=True)
+        try:
+            G.parallel(items, gen1, flowWorkers())
+        except review.Blocked as e:
+            info = json.load(open(bp, encoding="utf-8")) if os.path.exists(bp) else {}
+            if info.get("kind") not in ("credit", "login"):
+                raise
+            held = (e, info)  # hết lượt: chấm phần đã vẽ trước, rồi mới dừng
+            os.remove(bp)
+            B.say(dept, f"Flow hết lượt giữa chừng: chấm trước các {what} đã vẽ")
+        ready = [it for it in items if have(it)]
+        B.say("review", f"Lượt 2: chấm một lượt {len(ready)} {what}")
+        G.parallel(ready, do, max(1, int(os.environ.get("REVIEW_WORKERS", "4") or 4)))
+        if held:
+            json.dump(held[1], open(os.path.join(base, "review", "blocked.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            raise held[0]
+        G.parallel([it for it in items if not have(it)], do, flowWorkers())  # ảnh vẽ hỏng ở lượt 1 (nếu có)
+
     def guarded(dept, item, title, fn):
         """Gọi Flow; hết credit/lượt hoặc hết phiên đăng nhập thì DỪNG và báo bạn đổi tài khoản."""
         try:
@@ -568,7 +606,7 @@ def runTeam(a, B):
         picks = art.pickRefs(filmNow)
         kindName = {"char": "nhân vật", "beast": "con vật", "loc": "bối cảnh", "prop": "đồ vật"}
         B.say("art", "Vẽ ảnh tham chiếu: " + ", ".join(f"{sum(k == x for _, k, _ in picks)} {kindName[x]}" for x in kindName))
-        def doRef(it):
+        def doRef(it, genOnly=False):
             n, (tag, k, uses) = it
             B.set("art", done=n - 1, total=len(picks))
             dst, asset = art.refPath(out, tag), filmNow["assets"][tag]
@@ -583,11 +621,15 @@ def runTeam(a, B):
                                                     prompt + (" Fix: " + "; ".join(fb) if fb else "")),
                                                    dst, [prev] if edit else (), aspect="1:1" if k == "prop" else "16:9"))
                 remadeRefs.add(tag)
+            if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
+                if not G.passed(f"ref:{tag}") and not (os.path.exists(dst) or flow.adopt("", dst)):
+                    makeRef(None)
+                return
             G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
                    exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
                    image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
                    redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
-        G.parallel(enumerate(picks, 1), doRef, flowWorkers())
+        makeAllThenReview(list(enumerate(picks, 1)), doRef, lambda it: os.path.exists(art.refPath(out, it[1][0])), "art", "ảnh tham chiếu")
         B.set("art", done=len(picks), total=len(picks))
     B.set("art", status="xong")
     # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
@@ -602,11 +644,11 @@ def runTeam(a, B):
             fclips = [c for c in fclips if living & set(c.get("tags") or [])]
             B.say("dop", f"{n0 - len(fclips)} clip không có nhân vật: quay thẳng từ ảnh tham chiếu bối cảnh, không cần ảnh khung")
         B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
-        def doFrame(it):
+        def doFrame(it, genOnly=False):
             n, c = it
             B.set("dop", done=n - 1, total=len(fclips))
             fp, vp = art.framePath(out, c["id"]), os.path.join(out, "video", c["id"] + ".mp4")
-            if os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
+            if genOnly and os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
                 os.makedirs(os.path.join(out, "frames", "_cu"), exist_ok=True)
                 os.replace(fp, os.path.join(out, "frames", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.png"))
                 G.forget(f"frame:{c['id']}")
@@ -623,11 +665,15 @@ def runTeam(a, B):
                     os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
                     os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
                     G.forget(f"clip:{c['id']}")
+            if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
+                if not G.passed(f"frame:{c['id']}") and not (os.path.exists(fp) or flow.adopt("", fp)):
+                    makeFrame(None)
+                return
             G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
                    exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
                    image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
                    redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp), keep=fp)
-        G.parallel(enumerate(fclips, 1), doFrame, flowWorkers())
+        makeAllThenReview(list(enumerate(fclips, 1)), doFrame, lambda it: os.path.exists(art.framePath(out, it[1]["id"])), "dop", "ảnh khung")
     B.set("dop", status="xong", done=len(files), total=len(files))
 
     # 5. Quay phim AI (Google Flow)
