@@ -97,6 +97,7 @@ toolSchema = [
         {"key": "REVIEW_CLAUDE_MODEL", "label": "Model Claude chấm ảnh/clip", "ph": "claude-sonnet-5-5"},
         {"key": "FLOW_WORKERS", "label": "Số thợ vẽ/quay cùng lúc (auto = số tài khoản Flow + 1; 1 = làm lần lượt)", "ph": "auto"},
         {"key": "REVIEW_WORKERS", "label": "Số bản Phòng Duyệt chấm cùng lúc tối đa", "ph": "4"},
+        {"key": "AUTO_RESTART", "label": "Có bản sửa mới thì app tự khởi động lại; mở app lên thì tự chạy tiếp phim đang dở (on/off)", "ph": "on"},
         {"key": "VOICE_WORKERS", "label": "Số câu ElevenLabs đọc cùng lúc (tùy gói, thường 3–5)", "ph": "3"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
@@ -267,6 +268,11 @@ def runJob(title, fn, film=None):
         if job["running"]:
             raise RuntimeError("Đang chạy một việc khác, chờ xong đã.")
         job.update(running=True, title=title, log="", ok=None, film=film)
+    if "Chạy hết" in title and autopilot.get("last") and autopilot.get("base"):
+        try:  # nhớ lượt Chạy hết đang dở: app bị tắt/khởi động lại thì mở lên tự chạy tiếp
+            json.dump(dict(base=autopilot["base"], args=autopilot["last"]), open(resumePath, "w", encoding="utf-8"), ensure_ascii=False)
+        except Exception:
+            pass
 
     class Tee(io.TextIOBase):
         def write(self, s):
@@ -287,6 +293,11 @@ def runJob(title, fn, film=None):
             job["log"] += "\n" + traceback.format_exc()
         job.update(running=False, ok=ok)
         job["log"] += "\n✔ Xong.\n" if ok else "\n✘ Lỗi, xem log ở trên.\n"
+        if ok and "Chạy hết" in title and os.path.exists(resumePath):
+            try:
+                os.remove(resumePath)  # phim chạy xong: lần mở app sau không tự chạy lại
+            except Exception:
+                pass
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -338,7 +349,7 @@ def startNewAuto(body):
             job["film"], base = name, filmPath(name)
             print(f"Đặt tên phim theo chủ đề AI chọn: {name}")
         args = dict(folder=base, api=api, redo=False, idea=None, pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True))
-        autopilot.update(base=base, args=args, tries={}, approved=0, until=None, note="")
+        autopilot.update(base=base, args=args, last=dict(args), tries={}, approved=0, until=None, note="")
         film.cmdAuto(ns(**args))
     runJob(f"Phim mới · Chạy hết · {api}", work, film=tmp)
     return tmp
@@ -356,7 +367,8 @@ def startAction(name, body):
     elif act == "auto":
         autoArgs = dict(folder=base, api=api, redo=bool(body.get("redo")), idea=(body.get("idea") or "").strip() or None,
                         pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True))
-        autopilot.update(base=base, args=dict(autoArgs, redo=False, idea=None), tries={}, approved=0, until=None, note="")
+        autopilot.update(base=base, args=dict(autoArgs, redo=False, idea=None), last=dict(autoArgs, redo=False, idea=None), tries={}, approved=0,
+                         until=None, note="")
         runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(**autoArgs)), film=name)
     elif act == "airesearch":
         runJob(f"AI nghiên cứu web · {api}", lambda: film.cmdAiResearch(ns(folder=base, api=api, idea=(body.get("idea") or "").strip() or None)))
@@ -456,11 +468,77 @@ def autoDecide():
     return None
 
 
+resumePath = os.path.join(here, "resume.json")
+appPort = 8765
+restartState = {"stamp": None, "since": 0}
+
+
+def selfRestart(resume):
+    """Code mới vừa được cài (tệp .py đổi): app tự tắt và mở lại để nạp code mới; resume = tham số Chạy hết để chạy tiếp."""
+    import subprocess
+    if resume:
+        json.dump(resume, open(resumePath, "w", encoding="utf-8"), ensure_ascii=False)
+    exe = sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "python.exe" and os.path.exists(exe[:-10] + "pythonw.exe"):
+        exe = exe[:-10] + "pythonw.exe"  # bản mới chạy nền không cửa sổ, ghi log vào rocesFilm.log
+    cmd = [exe, os.path.abspath(__file__), "--no-browser", "--films", filmsDir, "--port", str(appPort)] + (["--resume"] if resume else [])
+    log = open(os.path.join(here, "rocesFilm.log"), "a", encoding="utf-8")
+    kw = {"close_fds": True, "cwd": here, "stdout": log, "stderr": log, "stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen(cmd, **kw)
+    try:
+        with open(os.path.join(autopilot["base"] or here, "review", "autopilot.log"), "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M} có code mới: tự khởi động lại app{' và chạy tiếp' if resume else ''}\n")
+    except Exception:
+        pass
+    print("Có code mới: RocesFilm tự khởi động lại.", flush=True)
+    os._exit(0)
+
+
+def checkRestart():
+    """Gọi trong vòng nền: code đã đổi, đứng yên 60 giây (cài xong hết các tệp) và không có việc đang chạy thì tự khởi động lại."""
+    if job["running"] or (loadConfig().get("AUTO_RESTART") or "on").strip().lower() == "off":
+        return
+    st = codeStamp()
+    if st <= startStamp + 1:
+        return
+    if st != restartState["stamp"]:
+        restartState.update(stamp=st, since=time.time())
+        return
+    if time.time() - restartState["since"] < 60:
+        return
+    last = autopilot.get("last")
+    resume = dict(base=autopilot["base"], args=last) if last and job.get("ok") is False and "Chạy hết" in (job.get("title") or "") else None
+    selfRestart(resume)
+
+
+def resumeAfterRestart():
+    """Mở lại sau khi tự khởi động lại: chạy tiếp lượt Chạy hết đang dở."""
+    import film
+    try:
+        r = json.load(open(resumePath, encoding="utf-8"))
+    except Exception:
+        return
+    args, base = r.get("args"), r.get("base")
+    if not args or not base:
+        return
+    autopilot.update(base=base, args=dict(args), last=dict(args), tries={}, approved=0, until=None, note="")
+    autoLog("đã nạp code mới và chạy tiếp")
+    runJob(f"Chạy hết · {args['api']}", lambda: film.cmdAuto(ns(**args)), film=os.path.basename(base))
+
+
 def autoLoop():
     """Chạy nền suốt lúc app mở: lượt Chạy hết dừng giữa chừng thì tự xử lý rồi chạy lại (bật/tắt bằng AUTO_FIX trong Cài đặt)."""
     import film
     while True:
         time.sleep(15)
+        try:
+            checkRestart()
+        except Exception:
+            pass
         try:
             if job["running"] or job["ok"] is not False or not autopilot["args"] or "Chạy hết" not in job["title"]:
                 continue
@@ -735,16 +813,25 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--films", default=filmsDir, help="thư mục chứa các phim")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="chạy tiếp lượt Chạy hết sau khi tự khởi động lại")
     a = ap.parse_args()
+    global appPort
+    appPort = a.port
     filmsDir = os.path.abspath(a.films)
     os.makedirs(filmsDir, exist_ok=True)
     applyConfig(loadConfig())
     url = f"http://localhost:{a.port}"
     import datetime
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] RocesFilm đang chạy: {url}  (Ctrl+C để tắt)\nThư mục phim: {filmsDir}")
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    except OSError:
+    server = None
+    for _ in range(40 if a.resume else 1):  # tự khởi động lại: chờ bản cũ nhả cổng
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+            break
+        except OSError:
+            if a.resume:
+                time.sleep(0.5)
+    if server is None:
         if not replaceOldServer(url, a.port):
             # RocesFilm (bản mới nhất) đã chạy sẵn: chỉ mở thêm cửa sổ.
             if not a.no_browser:
@@ -754,6 +841,8 @@ def main():
     if not a.no_browser:
         threading.Timer(1, lambda: openAppWindow(url)).start()
     threading.Thread(target=autoLoop, daemon=True).start()
+    if a.resume or (os.path.exists(resumePath) and (loadConfig().get("AUTO_RESTART") or "on").strip().lower() != "off"):
+        threading.Timer(3, resumeAfterRestart).start()  # lượt Chạy hết đang dở lúc app tắt: tự chạy tiếp
     server.serve_forever()
 
 
