@@ -410,7 +410,9 @@ def checkRules(film, lib):
                 errors.append(f"{s['id']}: mã {f} '{v}' không có trong thư viện")
         for f in ("char1", "char2", "speaker"):
             v = s.get(f)
-            if v and v != "NARRATOR" and v not in tags:
+            if v and re.search(r"[\s,;/+]", str(v).strip()):
+                errors.append(f"{s['id']}: ô {f} chứa nhiều tag '{v}'. Mỗi ô chỉ MỘT tag nhân vật; bối cảnh đã nằm ở cột location của cảnh, đạo cụ tả trong action")
+            elif v and v != "NARRATOR" and v not in tags:
                 errors.append(f"{s['id']}: tag '{v}' chưa có trong ASSET_BIBLE")
         for f in ("size", "angle", "move"):
             if not s.get(f):

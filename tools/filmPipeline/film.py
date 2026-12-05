@@ -288,10 +288,24 @@ def readText(path, limit=60000):
 
 
 def shotsText(film, cid):
+    byId = {sc["id"]: sc for sc in film["scenes"]}
     scenes = {sc["id"] for sc in film["scenes"] if sc.get("chapter") == cid}
     rows = [s for s in film["shots"] if s["scene"] in scenes] or [s for s in film["shots"] if s["scene"].startswith(cid)]
+    head = ("CỘT: shot | thời lượng | cỡ/góc/chuyển động | nhân vật (char1 char2, tối đa 2) | action | thoại\n"
+            "BỐI CẢNH của mỗi cảnh nằm ở dòng '== cảnh' (cột location), pipeline tự ghép vào prompt mọi shot; KHÔNG cần tag bối cảnh trong shot.\n")
+    out, last = [], None
+    for s in rows:
+        if s["scene"] != last:
+            sc = byId.get(s["scene"], {})
+            out.append(f"== cảnh {s['scene']} | location={sc.get('location') or '(trống)'} | {sc.get('timeOfDay') or ''} | {sc.get('summary') or ''}")
+            last = s["scene"]
+        out.append(shotLine(s))
+    return head + "\n".join(out)
+
+
+def shotLine(s):
     return "\n".join(f"{s['id']} | {s['end'] - s['start']:g}s | {s.get('size')}/{s.get('angle')}/{s.get('move')} | "
-                     f"{s.get('char1') or ''} {s.get('char2') or ''} | {s.get('action')} | {s.get('line') or ''}" for s in rows)
+                     f"{s.get('char1') or ''} {s.get('char2') or ''} | {s.get('action')} | {s.get('line') or ''}" for s in [s])
 
 
 def videoMode():
@@ -408,6 +422,21 @@ def runTeam(a, B):
 
     # 4. Đạo diễn hình ảnh: micro-shot từng chương, rồi xuất prompt
     step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
+    def fixUpstreamShots(stem, up):
+        """Lỗi thuộc bước trước khi chấm micro-shot: [MỸ THUẬT] (thêm/đổi asset) → Mỹ thuật; còn lại (thoại, truyện) → Biên kịch."""
+        artIss = [x for x in up if re.search(r"MỸ THUẬT|ASSET|asset|tag ", x)]
+        rest = [x for x in up if x not in artIss]
+        if artIss:
+            B.set("art", status="đang làm", task=f"Bổ sung asset theo Phòng Duyệt ({stem})")
+            B.say("art", "Bổ sung/sửa asset: " + " | ".join(artIss[:3]))
+            src = os.path.join(kb, f"{stem}.md")
+            cmdAi(ns(stage="assets", file=src, feedback=["Chỉ THÊM asset còn thiếu hoặc sửa đúng asset bị nêu (giữ nguyên tag cũ đang được dùng, "
+                                                         "không đổi tên tag đã có; tag mới thì đặt tên sạch, không chứa mã góc máy), mỗi asset có anchor đầy đủ: " + x
+                                                         for x in artIss]))
+            B.set("art", status="xong", task="")
+        if rest:
+            fixScript(stem, rest)
+
     def fixScript(stem, up):
         """Phòng Duyệt thấy lỗi nằm trong KỊCH BẢN (vd câu thoại) khi chấm micro-shot: Biên kịch sửa đúng chỗ đó
         (sửa trên bản cũ, giữ phần khác), không làm mất bản bóc shot của các cảnh khác."""
@@ -430,7 +459,7 @@ def runTeam(a, B):
                make=lambda fb, path=path, stem=stem: (cmdAi(ns(stage="breakdown", file=path, feedback=fb)), remade.add(stem)),
                exists=lambda stem=stem: os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo,
                rules=rules, material=lambda stem=stem: shotsText(loadF(), stem),
-               fixUpstream=lambda up, stem=stem: fixScript(stem, up))
+               fixUpstream=lambda up, stem=stem: fixUpstreamShots(stem, up))
     B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
     cmdBuild(argparse.Namespace(folder=a.folder, out=None))
     if remade:

@@ -46,8 +46,11 @@ SCOPE = {
     "script": "Phòng Biên kịch được đổi lời dẫn, thoại, cách kể trong chương. Bị khóa: dàn ý chương (sự kiện chính, thứ tự).",
     "assets": "Phòng Mỹ thuật được đổi mô tả anchor của asset. Bị khóa: nhân vật/bối cảnh nào xuất hiện (do kịch bản quyết định).",
     "shots": "Phòng Đạo diễn hình ảnh CHỈ được đổi: cách chia shot, thời lượng, cỡ cảnh, góc máy, chuyển động, ống kính, ánh sáng, hiệu ứng, "
-             "action/env, gắn tag nhân vật/bối cảnh. BỊ KHÓA (thuộc KỊCH BẢN): nội dung thoại và lời dẫn (phải giữ nguyên văn), "
-             "cốt truyện, sự kiện, thứ tự cảnh. Lỗi về câu chữ thoại/lời dẫn, logic truyện → ghi vào \"upstream\", ghi rõ mã cảnh/shot.",
+             "action/env, gắn tag nhân vật có sẵn vào char1/char2 (TỐI ĐA 2 nhân vật mỗi shot, mỗi ô một tag). Bối cảnh nằm ở location của cảnh "
+             "(dòng '== cảnh'), pipeline tự ghép vào mọi shot: KHÔNG đòi tag bối cảnh trong shot; đạo cụ tả bằng lời trong action. "
+             "BỊ KHÓA: nội dung thoại và lời dẫn (phải giữ nguyên văn), cốt truyện, sự kiện, thứ tự cảnh (thuộc KỊCH BẢN); "
+             "danh sách asset, tên tag, thêm asset mới, mô tả ngoại hình (thuộc MỸ THUẬT). Lỗi ở phần bị khóa → ghi vào \"upstream\", "
+             "bắt đầu bằng [KỊCH BẢN] hoặc [MỸ THUẬT], ghi rõ mã cảnh/shot/tag.",
     "refImage": "Phòng Mỹ thuật được vẽ lại ảnh. Bị khóa: mô tả anchor (Asset Bible).",
     "frame": "Phòng Đạo diễn hình ảnh được vẽ lại ảnh khung. Bị khóa: nội dung shot, ảnh tham chiếu.",
     "clip": "Phòng Quay phim được quay lại clip. Bị khóa: ảnh khung đầu, nội dung shot, thoại.",
@@ -176,7 +179,9 @@ class Gate:
     def aiText(self, kind, title, text):
         minScore = env("REVIEW_MIN_SCORE", "8.5")
         user = (f"## BƯỚC: {title}\n" + self.head(kind)
-                + (f"## GÓP Ý LẦN TRƯỚC (kiểm từng điểm đã sửa chưa)\n" + "\n".join(f"- {x}" for x in self.prevIssues[:20]) + "\n\n"
+                + (f"## GÓP Ý LẦN TRƯỚC (kiểm từng điểm đã sửa chưa)\n" + "\n".join(f"- {x}" for x in self.prevIssues[:20])
+                   + "\nĐÂY LÀ LƯỢT CHẤM LẠI: chấm điểm theo các góp ý trên (sửa được bao nhiêu thì nâng điểm tương ứng). Chỉ thêm vào \"issues\" "
+                     "lỗi MỚI nếu nghiêm trọng (sai nội dung, hỏng kỹ thuật, mất người xem); ý muốn làm hay hơn mới thì ghi vào \"notes\", không trừ điểm.\n\n"
                    if getattr(self, "prevIssues", None) else "")
                 + f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}")
         data = llm.extractJson(llm.call(self.api, SYSTEM, user))
