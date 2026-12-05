@@ -338,7 +338,8 @@ def gen(args, dst, what, timeout=1800):
         with profLock(args):
             r = run(args, timeout=timeout)
         try:
-            res = failed(r, dst, what)
+            failed(r, dst, what)
+            res = (r.stdout or "") + (r.stderr or "")
             if stuck >= 2 and "--ref" in args:
                 _learn["oneRef"] = True
                 print("   (Flow chỉ vẽ được với 1 ảnh tham chiếu: các ảnh sau dùng 1 ảnh tham chiếu luôn)", flush=True)
@@ -440,7 +441,10 @@ def _generateFlow(clip, dst, refs, frame=None):
              "--out-file", dst, "--json"] + profileArgs() + projectArgs()
     if model.startswith("omni"):  # chỉ Omni có lựa chọn độ phân giải; Veo mà truyền vào thì gflow dừng (exit 11)
         args += ["--resolution", env("VIDEO_RESOLUTION", "720p")]
-    gen(args, dst, "video")
+    n = variants("VIDEO_VARIANTS")
+    if n > 1:
+        args += ["--count", str(n)]
+    keepBest(gen(args, dst, "video"), dst, clip["prompt"], video=True)
 
 
 def generateImage(prompt, dst, refs=(), aspect="16:9"):
@@ -455,7 +459,66 @@ def _generateImage(prompt, dst, refs=(), aspect="16:9"):
             "--aspect", aspect, "--out-file", dst, "--json"] + profileArgs() + projectArgs()
     for r in list(refs)[:4]:
         args += ["--ref", r]
-    gen(args, dst, "image", timeout=900)
+    n = variants("IMAGE_VARIANTS")
+    if n > 1:
+        args += ["--count", str(n)]
+    keepBest(gen(args, dst, "image", timeout=900), dst, prompt, video=False)
+
+
+def variants(key):
+    """Số bản Flow làm mỗi lần (mặc định 2): chọn bản đẹp hơn rồi mới đưa Phòng Duyệt chấm, đỡ phải vẽ/quay lại.
+    Ảnh: tốn gấp đôi lượt ảnh trong ngày. Video: tốn gấp đôi credit."""
+    try:
+        return max(1, min(4, int(env(key, "2") or 2)))
+    except ValueError:
+        return 2
+
+
+def keepBest(text, dst, desc, video):
+    """Flow trả nhiều bản: giữ bản tốt nhất ở dst (Claude so sánh), các bản kia cất vào thư mục _khac/ cạnh đó."""
+    import glob
+    text = text or ""
+    stem, ext = os.path.splitext(dst)
+    alts = []
+    for q in re.findall(r'"local_path"\s*:\s*("(?:[^"\\]|\\.)*")', text):
+        try:
+            p = json.loads(q)
+        except ValueError:
+            continue
+        if os.path.exists(p) and os.path.abspath(p) != os.path.abspath(dst):
+            alts.append(p)
+    alts += [p for p in glob.glob(stem + "_[0-9].*") if os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".mp4")]
+    alts = list(dict.fromkeys(os.path.abspath(p) for p in alts if os.path.abspath(p) != os.path.abspath(dst)))
+    if not alts or not os.path.exists(dst):
+        return
+    cands = [dst] + alts
+    best = 0
+    try:
+        import llm
+        best = llm.pickBest(cands, desc, video)
+    except Exception as e:
+        print(f"   (không so được các bản, giữ bản 1: {str(e)[:150]})", flush=True)
+    keepDir = os.path.join(os.path.dirname(dst), "_khac")
+    os.makedirs(keepDir, exist_ok=True)
+    if best:
+        tmp = dst + ".swap"
+        os.replace(dst, tmp)
+        if not video and os.path.splitext(cands[best])[1].lower() != ext.lower():
+            try:
+                from PIL import Image
+                Image.open(cands[best]).save(dst)
+                os.remove(cands[best])
+            except Exception:
+                os.replace(cands[best], dst)
+        else:
+            os.replace(cands[best], dst)
+        cands[best] = tmp
+    for i, p in enumerate(cands):
+        if i == 0 or not os.path.exists(p):
+            continue
+        base = os.path.basename(stem) + f"_ban{i + 1}" + (os.path.splitext(p)[1] if not p.endswith(".swap") else ext)
+        os.replace(p, os.path.join(keepDir, base))
+    print(f"   ({len(cands)} bản, chọn bản {best + 1})", flush=True)
 
 
 def anchorRefs(outDir, clip):

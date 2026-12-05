@@ -147,7 +147,7 @@ def callGemini(system, user, search=False):
     return "".join(p.get("text", "") for p in cand["content"]["parts"])
 
 
-def claudeVision(system, parts, maxTokens=4096):
+def claudeVision(system, parts, maxTokens=4096, model=None):
     """Claude xem ảnh. parts: danh sách ("text", chuỗi) hoặc ("image", đường dẫn). Ảnh được thu về cạnh dài 1568px JPEG."""
     import base64, io
     from PIL import Image
@@ -164,12 +164,44 @@ def claudeVision(system, parts, maxTokens=4096):
         im.save(buf, "JPEG", quality=88)
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": base64.b64encode(buf.getvalue()).decode()}})
-    body = {"model": os.environ.get("REVIEW_CLAUDE_MODEL") or "claude-sonnet-5-5", "max_tokens": maxTokens,
+    body = {"model": model or os.environ.get("REVIEW_CLAUDE_MODEL") or "claude-sonnet-5-5", "max_tokens": maxTokens,
             "system": system, "messages": [{"role": "user", "content": content}]}
     res = post("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body, 300)
     u = res.get("usage", {})
     usage("claude", u.get("input_tokens"), u.get("output_tokens"))
     return "".join(b.get("text", "") for b in res["content"] if b.get("type") == "text")
+
+
+def pickBest(paths, desc, video=False):
+    """So các bản Flow vừa làm, trả chỉ số bản tốt nhất (0-based). Dùng Claude (nhanh, rẻ); video thì so 3 khung hình mỗi bản."""
+    import shutil, subprocess, tempfile, threading
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return 0
+    parts = [("text", "Choose the best version for a cinematic film. Criteria in order: matches the description, correct characters/costume "
+                      "vs. the description, no deformities or extra limbs, no text/watermark, composition and lighting quality.")]
+    tmpd = tempfile.mkdtemp(prefix=f"rf_pick_{threading.get_ident()}_")
+    try:
+        for i, p in enumerate(paths):
+            parts.append(("text", f"VERSION {i + 1}:"))
+            if not video:
+                parts.append(("image", p))
+                continue
+            ff = shutil.which("ffmpeg")
+            if not ff:
+                return 0
+            for k, pos in enumerate((["-ss", "0.5"], ["-ss", "2.5"], ["-sseof", "-0.5"])):
+                f = os.path.join(tmpd, f"v{i}_{k}.jpg")
+                subprocess.run([ff, "-y", "-loglevel", "error"] + pos + ["-i", p, "-frames:v", "1", "-vf", "scale=-2:480", f],
+                               timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if os.path.exists(f):
+                    parts.append(("image", f))
+        parts.append(("text", f"DESCRIPTION:\n{desc[:3000]}\n\nReply with JSON only: {{\"best\": <version number>, \"why\": \"<short>\"}}"))
+        raw = claudeVision("You compare AI-generated film shots and pick the best one.", parts, 300,
+                           model=os.environ.get("PICK_MODEL") or "claude-haiku-5-5")
+        n = int(extractJson(raw).get("best") or 1) - 1
+        return n if 0 <= n < len(paths) else 0
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
 
 
 def call(api, system, user, search=False, mcp=None):
