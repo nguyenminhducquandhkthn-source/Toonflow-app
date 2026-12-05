@@ -94,7 +94,10 @@ toolSchema = [
         {"key": "REVIEW_MEDIA_MAX_REDO", "label": "Số lần vẽ/quay lại tối đa mỗi ảnh/clip; hết lượt thì nhận bản tốt nhất (trừ lỗi nặng)", "ph": "2"},
         {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"},
         {"key": "REVIEW_ENGINE", "label": "Phòng Duyệt chấm ảnh/clip bằng (gemini | claude | auto = Gemini, hết lượt thì Claude)", "ph": "gemini"},
-        {"key": "REVIEW_CLAUDE_MODEL", "label": "Model Claude chấm ảnh/clip", "ph": "claude-sonnet-5-5"}]},
+        {"key": "REVIEW_CLAUDE_MODEL", "label": "Model Claude chấm ảnh/clip", "ph": "claude-sonnet-5-5"},
+        {"key": "FLOW_WORKERS", "label": "Số thợ vẽ/quay cùng lúc (auto = số tài khoản Flow + 1; 1 = làm lần lượt)", "ph": "auto"},
+        {"key": "REVIEW_WORKERS", "label": "Số bản Phòng Duyệt chấm cùng lúc tối đa", "ph": "4"},
+        {"key": "VOICE_WORKERS", "label": "Số câu ElevenLabs đọc cùng lúc (tùy gói, thường 3–5)", "ph": "3"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
         {"key": "MUSIC_UNDER_VOICE_DB", "label": "Nhạc thấp hơn giọng bao nhiêu dB (để trống = theo đối thủ, mặc định -20)", "ph": "-20"}]},
@@ -443,7 +446,7 @@ def autoDecide():
             autopilot["spent"].clear()
             return 3 * 3600, "mọi hồ sơ Flow đều hết lượt, chờ 3 giờ rồi thử lại", lambda: os.remove(os.path.join(rdir, "blocked.json"))
         return None
-    if "hết lượt gemini" in low:  # hạn mức theo ngày: thử lại vô ích, cần bạn bật trả phí hoặc đổi sang Claude
+    if "hết lượt gemini" in low or "khóa api sai" in low or "http 401" in low or "http 403" in low:  # hạn mức theo ngày: thử lại vô ích, cần bạn bật trả phí hoặc đổi sang Claude
         return None
     temp = any(w in low for w in ("không gọi được ai", "mạng", "quá tải", "timed out", "timeout", "429", "503", "502", "500",
                                    "lỗi chưa lường trước", "lỗi gflow", "gflow lỗi", "thử lại"))

@@ -8,7 +8,7 @@ Hết credit → app DỪNG và báo; bạn đăng nhập tài khoản khác (t�
 
 VIDEO_ENGINE: flow (mặc định) | omni (Gemini Omni Flash qua API, tính tiền theo giây) | manual (bạn tự tạo trên Flow).
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
 
 
@@ -64,9 +64,74 @@ def run(args, timeout=1800):
     return subprocess.run(cmd + args, **kw)
 
 
+_tl = threading.local()  # hồ sơ Flow mà luồng hiện tại đang giữ (khi chạy song song)
+
+
 def profileArgs():
-    p = env("FLOW_PROFILE")
+    p = getattr(_tl, "profile", None) or env("FLOW_PROFILE")
     return ["--profile", p] if p else []
+
+
+class Pool:
+    """Mỗi hồ sơ Flow chỉ chạy được 1 lệnh mỗi lúc (Chromium không mở cùng hồ sơ hai lần), nên mỗi hồ sơ = 1 "thợ".
+    Hồ sơ hết credit/lượt thì bỏ khỏi hàng và lệnh chuyển sang hồ sơ khác; hết sạch thì báo OutOfCredit như trước."""
+    def __init__(self):
+        main = env("FLOW_PROFILE")
+        names = [main] if main else []
+        if env("FLOW_MULTI_PROFILE", "on").lower() != "off":
+            names += [p for p in profiles() if p != main]
+        self.names = names or [""]
+        self.q = queue.Queue()
+        for n in self.names:
+            self.q.put(n)
+        self.spent = set()
+        self.lock = threading.Lock()
+
+    def size(self):
+        return len(self.names)
+
+    def run(self, fn):
+        if getattr(_tl, "profile", None) is not None:  # đã giữ hồ sơ (gọi lồng nhau)
+            return fn()
+        while True:
+            with self.lock:
+                if len(self.spent) >= len(self.names):
+                    raise OutOfCredit("mọi hồ sơ Flow đều hết lượt/credit")
+            try:
+                name = self.q.get(timeout=5)
+            except queue.Empty:
+                continue  # các hồ sơ đang bận: chờ tiếp (vòng lặp kiểm tra lại xem còn hồ sơ nào không)
+            if name in self.spent:
+                continue  # hồ sơ đã hết lượt, không trả lại hàng
+            _tl.profile = name
+            try:
+                return fn()
+            except OutOfCredit as e:
+                with self.lock:
+                    self.spent.add(name)
+                    left = len(self.names) - len(self.spent)
+                if left <= 0:
+                    raise
+                print(f"   (hồ sơ Flow “{name or 'mặc định'}” hết lượt: {e}; chuyển sang hồ sơ khác)", flush=True)
+            finally:
+                _tl.profile = None
+                if name not in self.spent:
+                    self.q.put(name)
+
+
+_pool = None
+
+
+def pool():
+    global _pool
+    if _pool is None:
+        _pool = Pool()
+    return _pool
+
+
+def resetPool():
+    global _pool
+    _pool = None
 
 
 def credits():
@@ -239,6 +304,10 @@ def videoModel():
 
 
 def generateFlow(clip, dst, refs, frame=None):
+    return pool().run(lambda: _generateFlow(clip, dst, refs, frame))
+
+
+def _generateFlow(clip, dst, refs, frame=None):
     """frame có: i2v (ảnh khung đầu giữ đúng bố cục, nhân vật); không có: r2v với ảnh tham chiếu, hoặc t2v."""
     model = videoModel()
     prompt = clip["prompt"] + "\nNo text, no subtitles, no watermark."
@@ -258,6 +327,10 @@ def generateFlow(clip, dst, refs, frame=None):
 
 
 def generateImage(prompt, dst, refs=(), aspect="16:9"):
+    return pool().run(lambda: _generateImage(prompt, dst, refs, aspect))
+
+
+def _generateImage(prompt, dst, refs=(), aspect="16:9"):
     """Vẽ 1 ảnh bằng Flow (Nano Banana). refs: ảnh tham chiếu cục bộ (i2i) để giữ đúng nhân vật, bối cảnh.
     Ảnh Flow không trừ credit mà tính theo lượt mỗi ngày."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)

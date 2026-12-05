@@ -340,8 +340,8 @@ def preflight():
     if not e("ANTHROPIC_API_KEY") and not e("GEMINI_API_KEY"):
         probs.append("Chưa có khóa Claude hoặc Gemini để viết và chấm.")
     if e("REVIEW_AI") != "off":
-        if not e("GEMINI_API_KEY"):
-            probs.append("Chưa có khóa Gemini: Phòng Duyệt cần nó để xem ảnh và clip.")
+        if not e("GEMINI_API_KEY") and (e("REVIEW_ENGINE") or "gemini").lower() == "gemini":
+            probs.append("Chưa có khóa Gemini: Phòng Duyệt cần nó để xem ảnh và clip (hoặc đặt “Phòng Duyệt chấm bằng” = claude).")
         else:
             try:
                 urllib.request.urlopen(urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
@@ -351,6 +351,27 @@ def preflight():
                     probs.append("Khóa Gemini không hợp lệ hoặc bị khóa (⚙ Cài đặt › Gemini).")
             except Exception:
                 pass
+    keys = {k: e(k) for k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_KEY", "VIDIQ_API_KEY") if e(k)}
+    names = {"ANTHROPIC_API_KEY": "Claude", "GEMINI_API_KEY": "Gemini", "ELEVENLABS_API_KEY": "ElevenLabs", "VIDIQ_API_KEY": "vidIQ"}
+    seen = {}
+    for k, v in keys.items():
+        if v in seen:
+            probs.append(f"Ô khóa {names[k]} và ô khóa {names[seen[v]]} đang giống hệt nhau (dán nhầm). Dán lại đúng khóa vào ô {names[k]} trong ⚙ Cài đặt.")
+        seen.setdefault(v, k)
+    ck = e("ANTHROPIC_API_KEY")
+    if ck and not ck.startswith("sk-ant-"):
+        probs.append("Ô khóa Claude không phải khóa Claude (khóa Claude bắt đầu bằng sk-ant-). Tạo ở console.anthropic.com › API Keys.")
+    elif ck:
+        try:  # đếm token: không tốn tiền, nhưng báo được khóa sai
+            urllib.request.urlopen(urllib.request.Request(
+                "https://api.anthropic.com/v1/messages/count_tokens",
+                data=json.dumps({"model": "claude-haiku-5-5", "messages": [{"role": "user", "content": "ok"}]}).encode(),
+                headers={"x-api-key": ck, "anthropic-version": "2023-06-01", "content-type": "application/json"}), timeout=30)
+        except urllib.error.HTTPError as x:
+            if x.code in (401, 403):
+                probs.append("Khóa Claude không hợp lệ hoặc bị khóa (⚙ Cài đặt › Claude).")
+        except Exception:
+            pass
     if (e("VIDEO_ENGINE") or "flow") == "flow" and videoMode() not in ("off", "", "tat"):
         if not flow.gflowCmd():
             probs.append("Máy chưa có gflow-cli để điều khiển Google Flow.")
@@ -465,6 +486,15 @@ def runTeam(a, B):
             G.block("camera", "setup:flowlogin", "Đăng nhập tài khoản Flow", ["Máy chưa đăng nhập tài khoản Flow nào."], kind="login",
                     action="Bấm 🔑 Đăng nhập tài khoản Flow (thẻ 5), đặt tên hồ sơ (vd acc1) và tự đăng nhập Google, rồi bấm ▶ Chạy hết.")
 
+    def flowWorkers():
+        """Số thợ cho việc vẽ/quay: mỗi hồ sơ Flow 1 thợ + 1 thợ để Phòng Duyệt chấm bản trước trong lúc Flow làm bản sau.
+        FLOW_WORKERS trong ⚙ Cài đặt: số cụ thể, hoặc auto (mặc định); 1 = làm lần lượt như cũ."""
+        v = os.environ.get("FLOW_WORKERS", "auto").strip().lower()
+        if v.isdigit():
+            return max(1, int(v))
+        n = flow.pool().size() + 1
+        return max(1, min(n, int(os.environ.get("REVIEW_WORKERS", "4") or 4) + 1))
+
     def guarded(dept, item, title, fn):
         """Gọi Flow; hết credit/lượt hoặc hết phiên đăng nhập thì DỪNG và báo bạn đổi tài khoản."""
         try:
@@ -537,7 +567,8 @@ def runTeam(a, B):
         picks = art.pickRefs(filmNow)
         kindName = {"char": "nhân vật", "beast": "con vật", "loc": "bối cảnh", "prop": "đồ vật"}
         B.say("art", "Vẽ ảnh tham chiếu: " + ", ".join(f"{sum(k == x for _, k, _ in picks)} {kindName[x]}" for x in kindName))
-        for n, (tag, k, uses) in enumerate(picks, 1):
+        def doRef(it):
+            n, (tag, k, uses) = it
             B.set("art", done=n - 1, total=len(picks))
             dst, asset = art.refPath(out, tag), filmNow["assets"][tag]
             prompt = art.refPrompt(asset, k, filmNow["style"])
@@ -555,6 +586,7 @@ def runTeam(a, B):
                    exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
                    image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
                    redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
+        G.parallel(enumerate(picks, 1), doRef, flowWorkers())
         B.set("art", done=len(picks), total=len(picks))
     B.set("art", status="xong")
     # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
@@ -569,7 +601,8 @@ def runTeam(a, B):
             fclips = [c for c in fclips if living & set(c.get("tags") or [])]
             B.say("dop", f"{n0 - len(fclips)} clip không có nhân vật: quay thẳng từ ảnh tham chiếu bối cảnh, không cần ảnh khung")
         B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
-        for n, c in enumerate(fclips, 1):
+        def doFrame(it):
+            n, c = it
             B.set("dop", done=n - 1, total=len(fclips))
             fp, vp = art.framePath(out, c["id"]), os.path.join(out, "video", c["id"] + ".mp4")
             if os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
@@ -593,6 +626,7 @@ def runTeam(a, B):
                    exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
                    image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
                    redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp), keep=fp)
+        G.parallel(enumerate(fclips, 1), doFrame, flowWorkers())
     B.set("dop", status="xong", done=len(files), total=len(files))
 
     # 5. Quay phim AI (Google Flow)
@@ -609,7 +643,8 @@ def runTeam(a, B):
         probe = None
         if engine == "flow" and len(todo) > 3 and not G.passed("approved:clipcost"):
             probe = (todo[0]["id"], flow.credits(), len(todo))  # quay thử 1 clip để đo đúng credit mỗi clip trước khi quay hàng loạt
-        for n, c in enumerate(clips, 1):
+        def doClip(it):
+            n, c = it
             B.set("camera", done=n - 1, total=len(clips))
             dst = os.path.join(out, "video", c["id"] + ".mp4")
 
@@ -635,6 +670,13 @@ def runTeam(a, B):
                 G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
                         action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
                                "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
+        items = list(enumerate(clips, 1))
+        if probe:  # clip thử chạy một mình trước để đo đúng credit
+            first = [x for x in items if x[1]["id"] == probe[0]]
+            items = [x for x in items if x[1]["id"] != probe[0]]
+            for x in first:
+                doClip(x)
+        G.parallel(items, doClip, flowWorkers())
         B.set("camera", done=len(clips), total=len(clips))
     B.set("camera", status="xong")
 
@@ -808,6 +850,7 @@ def cmdVoice(a):
     key = os.environ.get("ELEVENLABS_API_KEY") or sys.exit("Chưa có khóa ElevenLabs: nhập trong ⚙ Cài đặt của app (hoặc biến môi trường ELEVENLABS_API_KEY)")
     base = os.path.join(folderOf(a.folder), "output")
     os.makedirs(os.path.join(base, "audio"), exist_ok=True)
+    todo = []
     for row in csv.DictReader(open(os.path.join(base, "voice_lines.csv"), encoding="utf-8-sig")):
         dst = os.path.join(base, "audio", row["file_name"])
         if os.path.exists(dst):
@@ -815,12 +858,29 @@ def cmdVoice(a):
         if not row["voice_id"]:
             print("Bỏ qua (chưa có voice_id trong ASSET_BIBLE):", row["shot_id"], row["speaker"])
             continue
-        req = urllib.request.Request(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{row['voice_id']}?output_format=mp3_44100_128",
-            data=json.dumps({"text": row["text"], "model_id": os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2")}).encode(),
-            headers={"xi-api-key": key, "content-type": "application/json"})
-        open(dst, "wb").write(urllib.request.urlopen(req, timeout=120).read())
-        print("OK", dst)
+        todo.append((row, dst))
+
+    def one(item):
+        row, dst = item
+        for i in range(4):
+            try:
+                req = urllib.request.Request(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{row['voice_id']}?output_format=mp3_44100_128",
+                    data=json.dumps({"text": row["text"], "model_id": os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2")}).encode(),
+                    headers={"xi-api-key": key, "content-type": "application/json"})
+                data = urllib.request.urlopen(req, timeout=120).read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or i == 3:  # 429: gói ElevenLabs giới hạn số câu đọc cùng lúc, chờ rồi thử lại
+                    raise
+                time.sleep(5 * (i + 1))
+        open(dst + ".tmp", "wb").write(data)
+        os.replace(dst + ".tmp", dst)
+        print("OK", dst, flush=True)
+    # ElevenLabs cho đọc nhiều câu cùng lúc (số luồng tùy gói); VOICE_WORKERS trong ⚙ Cài đặt, mặc định 3
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("VOICE_WORKERS", "3") or 3))) as ex:
+        list(ex.map(one, todo))
 
 
 def main():

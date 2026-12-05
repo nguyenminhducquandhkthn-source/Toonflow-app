@@ -5,7 +5,7 @@ Mỗi lần chấm = kiểm tra theo quy tắc (agents.qa*) + AI đọc kết qu
 CHƯA ĐẠT → trả về phòng phụ trách kèm góp ý; sau agents.MAX_REDO lần vẫn chưa đạt thì DỪNG và hỏi người dùng
 (bấm "Cho qua" trong app, hoặc tự sửa rồi chạy lại).
 """
-import base64, json, os, shutil, subprocess, tempfile, time, urllib.request
+import base64, json, os, re, shutil, subprocess, tempfile, threading, time, urllib.request
 import agents, llm
 
 # Tiêu chí từng bước (giống bảng "Phòng Duyệt kiểm gì ở từng bước" trên sơ đồ)
@@ -104,9 +104,13 @@ def env(k, d=""):
     return (os.environ.get(k) or d).strip()
 
 
+_LOCK = threading.RLock()  # nhiều thợ chạy song song cùng ghi status.json / needs_look.json
+
+
 class Gate:
     def __init__(self, base, board, api):
         self.base, self.B, self.api = base, board, api
+        self._tl = threading.local()
         self.dir = os.path.join(base, "review")
         os.makedirs(self.dir, exist_ok=True)
         self.statusPath = os.path.join(self.dir, "status.json")
@@ -125,18 +129,30 @@ class Gate:
     def passed(self, item):
         return item in self.approved() or bool(self.status.get(item, {}).get("pass"))
 
+    @property
+    def prevIssues(self):
+        return getattr(self._tl, "prev", [])
+
+    @prevIssues.setter
+    def prevIssues(self, v):
+        self._tl.prev = v
+
     def record(self, item, res):
-        self.status[item] = dict(res, time=time.strftime("%Y-%m-%d %H:%M"))
-        json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        with open(os.path.join(self.dir, "log.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(dict(item=item, **self.status[item]), ensure_ascii=False) + "\n")
+        with _LOCK:
+            self.status[item] = dict(res, time=time.strftime("%Y-%m-%d %H:%M"))
+            json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            with open(os.path.join(self.dir, "log.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(item=item, **self.status[item]), ensure_ascii=False) + "\n")
 
     def forget(self, prefix):
         """Xóa kết quả chấm cũ của item (vd "edit") hoặc cả nhóm (vd "clip" xóa mọi "clip:...")."""
-        self.status = {k: v for k, v in self.status.items() if not (k == prefix or k.startswith(prefix + ":"))}
-        json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with _LOCK:
+            self.status = {k: v for k, v in self.status.items() if not (k == prefix or k.startswith(prefix + ":"))}
+            json.dump(self.status, open(self.statusPath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
     def block(self, dept, item, title, issues, kind="review", action=""):
+        if getattr(self, "stopping", False) and os.path.exists(os.path.join(self.dir, "blocked.json")):
+            raise Blocked(f"Dừng theo thợ khác ở '{title}'")  # thợ khác đã chặn trước: giữ lời nhắn của thợ đó
         data = dict(dept=dept, deptName=agents.META[dept]["name"], item=item, title=title, issues=issues[:12], kind=kind,
                     action=action, time=time.strftime("%Y-%m-%d %H:%M"))
         json.dump(data, open(os.path.join(self.dir, "blocked.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -175,6 +191,11 @@ class Gate:
                                       "(2) trong ⚙ Cài đặt đặt “Phòng Duyệt chấm ảnh/clip bằng” = claude (hoặc auto). Rồi bấm ▶ Chạy hết.")
                 except (SystemExit, Exception) as e:
                     err = e
+                    m = re.search(r"\b(401|403)\b", str(e)) if getattr(e, "code", None) not in (401, 403) else True
+                    if m:  # khóa sai: thử lại vô ích
+                        self.B.set("review", status="chờ", task="")
+                        self.block(dept or "review", item, title, [f"Khóa API sai hoặc bị khóa khi Phòng Duyệt gọi AI: {str(e)[:200]}"], kind="setup",
+                                   action="KHÓA API SAI: kiểm tra ô khóa Claude/Gemini trong ⚙ Cài đặt (khóa Claude bắt đầu bằng sk-ant-), rồi bấm ▶ Chạy hết.")
                     print(f"   (Phòng Duyệt chưa gọi được AI, thử lại: {str(e)[:200]})", flush=True)
                     time.sleep(10 * (i + 1))
             if err is not None:
@@ -271,7 +292,7 @@ class Gate:
         ff = shutil.which("ffmpeg")
         if not ff:
             raise RuntimeError("Máy chưa có ffmpeg để cắt khung hình clip cho Claude chấm.")
-        out = os.path.join(tempfile.gettempdir(), "rocesfilm_frames")
+        out = os.path.join(tempfile.gettempdir(), f"rocesfilm_frames_{threading.get_ident()}")
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
         dur = 8.0
@@ -346,10 +367,41 @@ class Gate:
         ff = shutil.which("ffmpeg")
         if not ff:
             raise RuntimeError(f"Clip {os.path.basename(path)} lớn hơn 18 MB và máy chưa có ffmpeg để thu nhỏ.")
-        tmp = os.path.join(tempfile.gettempdir(), "rocesfilm_review.mp4")
+        tmp = os.path.join(tempfile.gettempdir(), f"rocesfilm_review_{threading.get_ident()}.mp4")
         subprocess.run([ff, "-y", "-loglevel", "error", "-i", path, "-vf", "scale=-2:480", "-c:v", "libx264", "-crf", "30", "-an", tmp],
                        check=True, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return tmp
+
+    # ---- nhiều thợ cùng lúc ----
+    def parallel(self, items, fn, workers):
+        """Chạy fn(item) cho từng item với `workers` thợ song song. Một thợ bị chặn (Blocked) thì không nhận việc mới,
+        chờ các thợ đang làm xong việc dở rồi dừng cả lượt với lời nhắn của thợ chặn đầu tiên."""
+        items = list(items)
+        if workers <= 1 or len(items) <= 1:
+            for x in items:
+                fn(x)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        first = []
+        self.stopping = False
+
+        def wrap(x):
+            if self.stopping:
+                return
+            try:
+                fn(x)
+            except BaseException as e:  # Blocked là SystemExit
+                with _LOCK:
+                    if not first:
+                        first.append(e)
+                        self.stopping = True
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                list(ex.map(wrap, items))
+        finally:
+            self.stopping = False
+        if first:
+            raise first[0]
 
     # ---- vòng làm → duyệt → sửa ----
     def safeMake(self, dept, item, title, make, feedback):
@@ -454,6 +506,10 @@ class Gate:
         return settle(feedback)
 
     def needsLook(self, item, title, score, issues):
+        with _LOCK:
+            self._needsLook(item, title, score, issues)
+
+    def _needsLook(self, item, title, score, issues):
         p = os.path.join(self.dir, "needs_look.json")
         try:
             data = json.load(open(p, encoding="utf-8"))
