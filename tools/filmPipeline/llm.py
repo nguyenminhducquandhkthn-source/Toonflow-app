@@ -8,6 +8,25 @@ def post(url, headers, body, timeout=900):
         return json.loads(r.read())
 
 
+GEMINI_FALLBACK = ["gemini-3.5-flash", "gemini-flash-latest"]
+
+
+def geminiPost(model, key, body, timeout=900):
+    """Gọi Gemini; model đã bị Google ngừng (HTTP 404) thì tự chuyển sang model mới hơn và báo một dòng."""
+    tried = []
+    for m in [model] + [x for x in GEMINI_FALLBACK if x != model]:
+        try:
+            res = post(f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", {"x-goog-api-key": key}, body, timeout)
+            if tried:
+                print(f"   (model Gemini {', '.join(tried)} không còn dùng được, đã dùng {m}; nên đổi trong ⚙ Cài đặt)")
+            return res
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            tried.append(m)
+    raise RuntimeError(f"Không model Gemini nào dùng được ({', '.join(tried)}). Đổi model trong ⚙ Cài đặt.")
+
+
 VIDIQ_MCP = "https://mcp.vidiq.com/mcp"
 onUsage = None  # hàm (api, token_vào, token_ra) để cộng chi phí cho agent đang làm
 
@@ -89,13 +108,13 @@ def callClaude(system, user, search=False, mcp=None):
 def callGemini(system, user, search=False):
     """search=True: bật Google Search grounding."""
     key = os.environ.get("GEMINI_API_KEY") or exit("Chưa có khóa Gemini: nhập trong 🧰 Công cụ của app (hoặc biến môi trường GEMINI_API_KEY)")
-    model = os.environ.get("GEMINI_MODEL") or "gemini-2.5-pro"
+    model = os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash"
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"maxOutputTokens": 65536}}
     if search:
         body["tools"] = [{"google_search": {}}]
-    res = post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+    res = geminiPost(model, key, body)
     u = res.get("usageMetadata", {})
     usage("gemini", u.get("promptTokenCount"), (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0))
     cand = res["candidates"][0]

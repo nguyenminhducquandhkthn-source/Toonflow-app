@@ -201,8 +201,8 @@ class Gate:
                     {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(open(path, "rb").read()).decode()}},
                     {"text": self.head(kind) + f"## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"}]}],
                 "generationConfig": {"maxOutputTokens": 4096}}
-        model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
-        res = llm.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+        model = env("REVIEW_VIDEO_MODEL", "gemini-3.5-flash")
+        res = llm.geminiPost(model, key, body)
         u = res.get("usageMetadata", {})
         llm.usage("gemini", u.get("promptTokenCount"), u.get("candidatesTokenCount"))
         data = llm.extractJson("".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"]))
@@ -225,8 +225,8 @@ class Gate:
         parts.append({"text": self.head(kind) + f"## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"})
         body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"maxOutputTokens": 4096}}
-        model = env("REVIEW_VIDEO_MODEL", "gemini-2.5-flash")
-        res = llm.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, body)
+        model = env("REVIEW_VIDEO_MODEL", "gemini-3.5-flash")
+        res = llm.geminiPost(model, key, body)
         u = res.get("usageMetadata", {})
         llm.usage("gemini", u.get("promptTokenCount"), u.get("candidatesTokenCount"))
         data = llm.extractJson("".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"]))

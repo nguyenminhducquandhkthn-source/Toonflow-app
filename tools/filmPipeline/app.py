@@ -47,7 +47,7 @@ toolSchema = [
         {"key": "CLAUDE_MODEL", "label": "Model", "ph": "claude-opus-5-5"}]},
     {"id": "gemini", "name": "Gemini", "link": "https://aistudio.google.com/apikey", "fields": [
         {"key": "GEMINI_API_KEY", "label": "Khóa API", "secret": True},
-        {"key": "GEMINI_MODEL", "label": "Model", "ph": "gemini-2.5-pro"}]},
+        {"key": "GEMINI_MODEL", "label": "Model", "ph": "gemini-3.5-flash"}]},
     {"id": "elevenlabs", "name": "ElevenLabs", "link": "https://elevenlabs.io/app/settings/api-keys", "fields": [
         {"key": "ELEVENLABS_API_KEY", "label": "Khóa API", "secret": True},
         {"key": "ELEVENLABS_MODEL", "label": "Model giọng", "ph": "eleven_multilingual_v2"},
@@ -89,7 +89,7 @@ toolSchema = [
         {"key": "REVIEW_AI", "label": "Chấm bằng AI sau mỗi bước: on / off (off = chỉ kiểm tra quy tắc)", "ph": "on"},
         {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10). Phòng Duyệt chấm cả lỗi lẫn khả năng viral (hook, giữ chân, tò mò)", "ph": "8.5"},
         {"key": "REVIEW_MAX_REDO", "label": "Số lần trả về sửa tối đa mỗi mục, quá thì dừng hỏi bạn", "ph": "5"},
-        {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-2.5-flash"}]},
+        {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
         {"key": "MUSIC_UNDER_VOICE_DB", "label": "Nhạc thấp hơn giọng bao nhiêu dB (để trống = theo đối thủ, mặc định -20)", "ph": "-20"}]},
