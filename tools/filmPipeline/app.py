@@ -73,7 +73,7 @@ toolSchema = [
         {"key": "FLOW_MODEL", "label": "Model video: omni-1.2-flash (3 credit/giây ở 720p, 1 ở 360p), veo-lite (10 credit/clip, Ultra 5). Veo Fast/Quality ngừng từ 5/12/2026", "ph": "omni-1.2-flash"},
         {"key": "FLOW_IMAGE_MODEL", "label": "Model ảnh (tham chiếu + khung đầu): nano2 (nhanh), nano-pro (đẹp hơn, chậm hơn), image4. Ảnh không trừ credit, tính lượt mỗi ngày", "ph": "nano2"},
         {"key": "REF_IMAGES", "label": "Vẽ ảnh tham chiếu nhân vật chính, bối cảnh chính, đồ vật (on/off)", "ph": "on"},
-        {"key": "FRAME_IMAGES", "label": "Vẽ ảnh khung đầu mỗi clip rồi tạo clip từ ảnh đó (on/off)", "ph": "on"},
+        {"key": "FRAME_IMAGES", "label": "Ảnh khung đầu clip: on = chỉ shot có nhân vật, all = mọi shot, off = không vẽ", "ph": "on"},
         {"key": "SPLIT_SHOTS", "label": "Cảnh “Gộp” cũng tách mỗi micro-shot một clip, mỗi clip một góc máy (on/off)", "ph": "on"},
         {"key": "REF_MAX_CHARS", "label": "Số nhân vật chính tối đa được vẽ (xuất hiện ≥ REF_MIN_SHOTS shot, mặc định 3)", "ph": "25"},
         {"key": "REF_MAX_LOCS", "label": "Số bối cảnh chính tối đa (dùng ≥ 2 cảnh)", "ph": "25"},
@@ -89,6 +89,8 @@ toolSchema = [
         {"key": "REVIEW_AI", "label": "Chấm bằng AI sau mỗi bước: on / off (off = chỉ kiểm tra quy tắc)", "ph": "on"},
         {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10). Phòng Duyệt chấm cả lỗi lẫn khả năng viral (hook, giữ chân, tò mò)", "ph": "8.5"},
         {"key": "REVIEW_MAX_REDO", "label": "Số lần trả về sửa tối đa mỗi mục, quá thì dừng hỏi bạn", "ph": "5"},
+        {"key": "REVIEW_MEDIA_MIN_SCORE", "label": "Điểm đạt cho ảnh/clip (tốn lượt thật)", "ph": "7.5"},
+        {"key": "REVIEW_MEDIA_MAX_REDO", "label": "Số lần vẽ/quay lại tối đa mỗi ảnh/clip; hết lượt thì nhận bản tốt nhất (trừ lỗi nặng)", "ph": "2"},
         {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},

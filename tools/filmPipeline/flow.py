@@ -8,9 +8,8 @@ Hết credit → app DỪNG và báo; bạn đăng nhập tài khoản khác (t�
 
 VIDEO_ENGINE: flow (mặc định) | omni (Gemini Omni Flash qua API, tính tiền theo giây) | manual (bạn tự tạo trên Flow).
 """
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys, tempfile, time
 
-OUT_OF_CREDIT = ("credit", "quota", "insufficient", "not enough", "hết")
 
 
 def env(k, d=""):
@@ -23,6 +22,17 @@ class OutOfCredit(Exception):
 
 class NeedLogin(Exception):
     pass
+
+
+class FlowBlocked(Exception):
+    """Lỗi Flow mà app không tự sửa được (tài khoản không có Flow, giao diện Flow đổi cần cập nhật gflow-cli, nội dung bị chặn...)."""
+
+
+# Mã thoát của gflow-cli 0.112 (gflow_cli/errors.py EXIT_CODE_MAP)
+RETRY_CODES = {6, 7, 9, 15, 26, 28}          # mạng, định dạng, hết giờ chờ, trình duyệt đóng, lấy nhầm media, đổi chế độ: thử lại
+LOGIN_CODES = {3, 8, 12, 14, 38}             # hết phiên / chưa đăng nhập / kẹt màn chọn tài khoản
+CREDIT_CODES = {37, 45}                      # thiếu credit
+UPDATE_CODES = {23, 25, 31, 36}              # giao diện Flow đổi: cần cập nhật gflow-cli
 
 
 def gflowCmd():
@@ -113,7 +123,8 @@ def adopt(text, dst):
             cands.append(json.loads(q))
         except ValueError:
             pass
-    cands += glob.glob(os.path.splitext(dst)[0] + ".*")
+    cands += [p for p in glob.glob(os.path.splitext(dst)[0] + ".*")
+              if os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm")]
     src = next((p for p in cands if os.path.exists(p) and os.path.abspath(p) != os.path.abspath(dst)), None)
     if not src:
         return False
@@ -130,29 +141,91 @@ def adopt(text, dst):
 
 
 def failed(r, dst, what="video"):
-    """Đọc kết quả gflow: ổn thì về, hết credit/lượt thì OutOfCredit, hết phiên thì NeedLogin, còn lại RuntimeError."""
+    """Đọc kết quả gflow: ổn thì về; lỗi thì ném đúng loại để gen() quyết định thử lại hay dừng hỏi bạn."""
     text = (r.stdout or "") + (r.stderr or "")
-    if r.returncode == 0 and os.path.exists(dst):
+    if r.returncode in (0, 80) and (os.path.exists(dst) or adopt(text, dst)):
         return
-    if r.returncode == 0 and adopt(text, dst):
-        return
-    if r.returncode == 3:
-        raise NeedLogin("Phiên đăng nhập Flow đã hết hạn.")
+    c = r.returncode
     low = text.lower()
-    if r.returncode in (4, 45) or any(w in low for w in OUT_OF_CREDIT):
-        if what == "image":
-            # ảnh không tính credit mà tính theo lượt mỗi ngày của từng model
-            raise OutOfCredit("hết lượt tạo ảnh hôm nay của tài khoản Flow này")
+    tail = text.strip()[-300:]
+    if c in LOGIN_CODES:
+        raise NeedLogin(f"Phiên đăng nhập Flow hết hạn hoặc kẹt màn chọn tài khoản (mã {c}).")
+    if c in CREDIT_CODES or (c not in (4, 5) and what != "image" and any(w in low for w in ("insufficient credit", "not enough credit"))):
         left = credits()
-        if left is None or left <= 0 or r.returncode == 45 or "credit" in low:
-            raise OutOfCredit(f"còn {left if left is not None else '?'} credit")
-    raise RuntimeError(f"gflow lỗi {r.returncode}: {text.strip()[-300:]}")
+        raise OutOfCredit(f"còn {left if left is not None else '?'} credit")
+    if c == 39:
+        raise FlowBlocked("Tài khoản Google này không dùng được Flow (chưa có gói hoặc vùng chưa hỗ trợ). Đăng nhập tài khoản khác.")
+    if c in UPDATE_CODES:
+        raise FlowBlocked(f"Giao diện Flow vừa đổi, gflow-cli cần cập nhật (mã {c}). Chạy: pip install -U gflow-cli, rồi bấm ▶ Chạy hết.")
+    raise GflowError(c, tail)
+
+
+class GflowError(RuntimeError):
+    def __init__(self, code, tail):
+        super().__init__(f"gflow lỗi {code}: {tail}")
+        self.code = code
+
+
+SOFTEN = (" Depict it in a restrained, non-graphic, cinematic way: no blood, no gore, no injury detail, violence only implied "
+          "through reactions, shadows and sound; all people fully clothed; historical drama tone.")
+
+
+def gen(args, dst, what, timeout=1800):
+    """Chạy gflow với tự xử lý lỗi: mạng/hết giờ → thử lại; giới hạn tốc độ → chờ rồi thử lại, vẫn bị thì coi như hết lượt;
+    bị chặn nội dung → làm mềm prompt thử lại; tệp tải lên bị từ chối → đổi sang PNG chuẩn thử lại."""
+    args = list(args)
+    softened = converted = False
+    for i in range(5):
+        r = run(args, timeout=timeout)
+        try:
+            return failed(r, dst, what)
+        except GflowError as e:
+            c = e.code
+            if c in RETRY_CODES and i < 3:
+                print(f"   (Flow lỗi tạm thời mã {c}, thử lại)", flush=True)
+                time.sleep(20 * (i + 1))
+                continue
+            if c == 4:  # giới hạn tốc độ hoặc hết lượt trong ngày
+                if i < 2:
+                    print(f"   (Flow báo giới hạn tốc độ, chờ {90 * (i + 1)}s rồi thử lại)", flush=True)
+                    time.sleep(90 * (i + 1))
+                    continue
+                raise OutOfCredit("hết lượt tạo ảnh hôm nay của tài khoản Flow này" if what == "image" else "Flow báo hết lượt/giới hạn của tài khoản này")
+            if c == 5 and not softened:
+                softened = True
+                print("   (Flow chặn nội dung, làm mềm prompt rồi thử lại)", flush=True)
+                k = next(j for j, a in enumerate(args) if j > 1 and not a.startswith("--") and not args[j - 1].startswith("--"))
+                args[k] = args[k] + SOFTEN
+                continue
+            if c == 5:
+                raise FlowBlocked("Flow chặn nội dung shot này kể cả khi đã làm mềm prompt. Sửa action/env của shot cho nhẹ hơn, "
+                                  "hoặc bấm “Cho qua” để bỏ shot này.")
+            if c == 27 and not converted:
+                converted = True
+                args = [pngCopy(a) if j and args[j - 1] in ("--ref", "--initial-frame") else a for j, a in enumerate(args)]
+                continue
+            raise
+
+
+def pngCopy(path):
+    """Ảnh tham chiếu bị Flow từ chối: lưu lại thành PNG chuẩn (RGB, tối đa 2048px) để tải lên lại."""
+    try:
+        from PIL import Image
+        im = Image.open(path).convert("RGB")
+        im.thumbnail((2048, 2048))
+        out = os.path.join(tempfile.gettempdir(), "rocesfilm_" + os.path.splitext(os.path.basename(path))[0] + ".png")
+        im.save(out)
+        return out
+    except Exception:
+        return path
 
 
 def videoModel():
     model = env("FLOW_MODEL", "omni-1.2-flash")
     if " " in model:  # giá trị cũ kiểu "Veo 3.1 - Quality"
         model = "veo-quality" if "quality" in model.lower() else "veo-fast"
+    if model in ("veo-fast", "veo-quality"):  # Google ngừng Veo Fast/Quality từ 05/12/2026
+        model = "veo-lite"
     return model
 
 
@@ -172,7 +245,7 @@ def generateFlow(clip, dst, refs, frame=None):
              "--out-file", dst, "--json"] + profileArgs()
     if model.startswith("omni"):  # chỉ Omni có lựa chọn độ phân giải; Veo mà truyền vào thì gflow dừng (exit 11)
         args += ["--resolution", env("VIDEO_RESOLUTION", "720p")]
-    failed(run(args), dst)
+    gen(args, dst, "video")
 
 
 def generateImage(prompt, dst, refs=(), aspect="16:9"):
@@ -183,7 +256,7 @@ def generateImage(prompt, dst, refs=(), aspect="16:9"):
             "--aspect", aspect, "--out-file", dst, "--json"] + profileArgs()
     for r in list(refs)[:4]:
         args += ["--ref", r]
-    failed(run(args, timeout=900), dst, "image")
+    gen(args, dst, "image", timeout=900)
 
 
 def anchorRefs(outDir, clip):

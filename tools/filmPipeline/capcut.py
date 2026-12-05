@@ -190,7 +190,7 @@ def makeDraft(name, tl, srt, musicDb):
         return f"Không tạo được bản nháp CapCut ({type(e).__name__}: {e}); dùng gói dựng trong output/capcut/."
 
 
-def checkEdit(base, mode):
+def checkEdit(base, mode, voice=True):
     try:
         tl = json.load(open(os.path.join(base, "output", "capcut", "timeline.json"), encoding="utf-8"))
     except Exception:
@@ -201,7 +201,7 @@ def checkEdit(base, mode):
         issues.append(f"Thiếu {len(tl['video']) - len(have)} clip trong timeline.")
     if not have:
         issues.append("Timeline chưa có clip nào.")
-    if tl["voice"] and not any(v["file"] for v in tl["voice"]):
+    if voice and tl["voice"] and not any(v["file"] for v in tl["voice"]):
         issues.append("Chưa có file giọng nào được đặt vào timeline.")
     over = [v["shot"] for v in tl["voice"] if v["file"] and v["dur"] > 30]
     if over:

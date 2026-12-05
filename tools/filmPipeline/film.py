@@ -17,7 +17,7 @@
   python film.py video  phim/TenPhim [--mode ch1|all]     tạo video từng clip bằng Gemini Omni Flash
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
-import argparse, csv, datetime, glob, json, os, re, shutil, sys, time, urllib.request
+import argparse, csv, datetime, glob, json, os, re, shutil, sys, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agents, art, capcut, core, flow, llm, publish, review, sound, video
 
@@ -313,6 +313,39 @@ def videoMode():
     return (os.environ.get("VIDEO_MODE") or d).strip()
 
 
+def preflight():
+    """Kiểm tra MỘT LẦN mọi thứ cần cho cả lượt chạy (khóa, đăng nhập, giọng...) trước khi tiêu credit; trả danh sách việc bạn cần làm."""
+    e = lambda k: (os.environ.get(k) or "").strip()
+    probs = []
+    if not e("ANTHROPIC_API_KEY") and not e("GEMINI_API_KEY"):
+        probs.append("Chưa có khóa Claude hoặc Gemini để viết và chấm.")
+    if e("REVIEW_AI") != "off":
+        if not e("GEMINI_API_KEY"):
+            probs.append("Chưa có khóa Gemini: Phòng Duyệt cần nó để xem ảnh và clip.")
+        else:
+            try:
+                urllib.request.urlopen(urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+                                                              headers={"x-goog-api-key": e("GEMINI_API_KEY")}), timeout=30)
+            except urllib.error.HTTPError as x:
+                if x.code in (400, 401, 403):
+                    probs.append("Khóa Gemini không hợp lệ hoặc bị khóa (⚙ Cài đặt › Gemini).")
+            except Exception:
+                pass
+    if (e("VIDEO_ENGINE") or "flow") == "flow" and videoMode() not in ("off", "", "tat"):
+        if not flow.gflowCmd():
+            probs.append("Máy chưa có gflow-cli để điều khiển Google Flow.")
+        elif not flow.hasProfile():
+            probs.append("Chưa đăng nhập tài khoản Flow nào (nút 🔑 ở thẻ 5).")
+    el = sound.elevenStatus()
+    if el:
+        probs.append(el)
+    handle = e("YOUTUBE_HANDLE").lstrip("@").lower()
+    comps = [c.strip().lstrip("@").lower() for c in re.split(r"[,\n]", e("VIDIQ_COMPETITORS")) if c.strip()]
+    if handle and handle in comps:
+        probs.append(f"Ô “Kênh đối thủ” đang có chính kênh của bạn (@{handle}); thay bằng 2–3 kênh đối thủ thật (⚙ Cài đặt › vidIQ).")
+    return probs
+
+
 def runTeam(a, B):
     """Giám đốc điều phối 8 phòng ban. Sau MỖI bước, Phòng Duyệt chấm: ĐẠT thì sang phòng kế,
     CHƯA ĐẠT thì trả về phòng đó kèm góp ý (tối đa agents.MAX_REDO lần), vẫn chưa đạt thì dừng hỏi bạn.
@@ -330,6 +363,12 @@ def runTeam(a, B):
     loadF = lambda: core.loadFilm(xlsx)
     T = 8
     B.set("director", status="đang làm", task="Điều phối 8 phòng, mỗi bước qua Phòng Duyệt")
+    if not G.passed("setup:preflight"):
+        probs = preflight()
+        if probs:
+            G.block("director", "setup:preflight", "Kiểm tra trước khi chạy", probs, kind="setup",
+                    action="Sửa các mục trên trong ⚙ Cài đặt rồi bấm ▶ Chạy hết. Muốn chạy luôn các bước không cần chúng thì bấm “Cho qua” "
+                           "(app sẽ dừng lại đúng bước cần mục đó).")
 
     # 1. Nghiên cứu
     step(1, T, "Phòng Nghiên cứu: kênh, đối thủ, từ khóa, chủ đề")
@@ -415,6 +454,8 @@ def runTeam(a, B):
                     action="HẾT LƯỢT FLOW: đăng nhập tài khoản khác trong 🧰 Công cụ › Google Flow (hoặc chờ sang ngày mai với lượt ảnh), rồi bấm ▶ Chạy hết để làm tiếp.")
         except flow.NeedLogin as e:
             G.block(dept, item, title, [str(e)], kind="login", action="Đăng nhập lại Flow trong 🧰 Công cụ › Google Flow, rồi bấm ▶ Chạy hết.")
+        except flow.FlowBlocked as e:
+            G.block(dept, item, title, [str(e)], kind="setup", action=str(e))
         except FileNotFoundError as e:
             G.block(dept, "setup:gflow", "Cài công cụ điều khiển Flow", [str(e)], kind="setup", action=str(e))
 
@@ -482,19 +523,31 @@ def runTeam(a, B):
             prompt = art.refPrompt(asset, k, filmNow["style"])
 
             def makeRef(fb, tag=tag, dst=dst, prompt=prompt, k=k):
+                prev = review.prevPath(dst)
+                edit = bool(fb) and os.path.exists(prev)  # sửa trên ảnh cũ: giữ phần đã đúng, chỉ chỉnh chỗ bị nêu
                 guarded("art", f"ref:{tag}", f"Ảnh tham chiếu {tag}",
-                        lambda: flow.generateImage(prompt + (" Fix: " + "; ".join(fb) if fb else ""), dst, aspect="1:1" if k == "prop" else "16:9"))
+                        lambda: flow.generateImage((("Edit the reference image: keep everything that is already right, change ONLY: " + "; ".join(fb)
+                                                     + ". Target description: " + prompt) if edit else
+                                                    prompt + (" Fix: " + "; ".join(fb) if fb else "")),
+                                                   dst, [prev] if edit else (), aspect="1:1" if k == "prop" else "16:9"))
                 remadeRefs.add(tag)
             G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
                    exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
                    image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
-                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst))
+                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
         B.set("art", done=len(picks), total=len(picks))
     B.set("art", status="xong")
     # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
     if useFlow and os.environ.get("FRAME_IMAGES", "on").strip().lower() != "off":
         needGflow()
         fclips = flow.clipsFor(out, videoMode())
+        if os.environ.get("FRAME_IMAGES", "on").strip().lower() != "all":
+            # chỉ vẽ khung cho shot có nhân vật/con vật (cần giữ đúng mặt); shot cảnh vật quay thẳng từ ảnh tham chiếu bối cảnh
+            fa = loadF()["assets"]
+            living = {t for t, x in fa.items() if art.kind(x) in ("char", "beast")}
+            n0 = len(fclips)
+            fclips = [c for c in fclips if living & set(c.get("tags") or [])]
+            B.say("dop", f"{n0 - len(fclips)} clip không có nhân vật: quay thẳng từ ảnh tham chiếu bối cảnh, không cần ảnh khung")
         B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
         for n, c in enumerate(fclips, 1):
             B.set("dop", done=n - 1, total=len(fclips))
@@ -505,8 +558,13 @@ def runTeam(a, B):
                 G.forget(f"frame:{c['id']}")
 
             def makeFrame(fb, c=c, fp=fp, vp=vp):
+                prev = review.prevPath(fp)
+                edit = bool(fb) and os.path.exists(prev)
                 guarded("dop", f"frame:{c['id']}", f"Ảnh khung {c['id']}",
-                        lambda: flow.generateImage((c.get("image") or c["prompt"]) + (" Fix: " + "; ".join(fb) if fb else ""), fp, flow.anchorRefs(out, c)))
+                        lambda: flow.generateImage((("Edit the first image (the previous frame): keep composition and everything already right, "
+                                                     "change ONLY: " + "; ".join(fb) + ". Other images are character/location references. Shot: ")
+                                                    if edit else "") + (c.get("image") or c["prompt"]) + (" Fix: " + "; ".join(fb) if fb and not edit else ""),
+                                                   fp, ([prev] if edit else []) + flow.anchorRefs(out, c)[:3]))
                 if os.path.exists(vp):  # khung đổi thì clip cũ không còn khớp: cất đi để quay lại
                     os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
                     os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
@@ -514,7 +572,7 @@ def runTeam(a, B):
             G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
                    exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
                    image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
-                   redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp))
+                   redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp), keep=fp)
     B.set("dop", status="xong", done=len(files), total=len(files))
 
     # 5. Quay phim AI (Google Flow)
@@ -527,6 +585,10 @@ def runTeam(a, B):
             needGflow()
         clips = flow.clipsFor(out, mode)
         B.say("camera", f"{len(clips)} clip ({'cả phim' if mode == 'all' else 'chương đầu'}) bằng {engine}")
+        todo = [c for c in clips if not os.path.exists(os.path.join(out, "video", c["id"] + ".mp4"))]
+        probe = None
+        if engine == "flow" and len(todo) > 3 and not G.passed("approved:clipcost"):
+            probe = (todo[0]["id"], flow.credits(), len(todo))  # quay thử 1 clip để đo đúng credit mỗi clip trước khi quay hàng loạt
         for n, c in enumerate(clips, 1):
             B.set("camera", done=n - 1, total=len(clips))
             dst = os.path.join(out, "video", c["id"] + ".mp4")
@@ -540,15 +602,29 @@ def runTeam(a, B):
                    exists=lambda dst=dst: os.path.exists(dst),
                    rules=lambda dst=dst, c=c: flow.checkClip(dst, c),
                    video=lambda dst=dst, c=c: (dst, c["prompt"]),
-                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst))
+                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
+            if probe and c["id"] == probe[0]:
+                after = flow.credits()
+                if probe[1] is not None and after is not None:
+                    per = max(0, probe[1] - after)
+                    need = per * (probe[2] - 1)
+                    msg = [f"Clip thử {c['id']} tốn {per:g} credit (kể cả lần quay lại nếu có).",
+                           f"Còn {probe[2] - 1} clip: dự kiến khoảng {need:,.0f} credit; tài khoản đang còn {after:,.0f} credit."]
+                else:
+                    msg = [f"Đã quay thử clip {c['id']} nhưng không đọc được số credit để ước tính.", f"Còn {probe[2] - 1} clip cần quay."]
+                G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
+                        action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
+                               "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
         B.set("camera", done=len(clips), total=len(clips))
     B.set("camera", status="xong")
 
     # 6. Âm thanh: học đối thủ → kế hoạch nhạc → nhạc nền → giọng đọc
     step(6, T, "Phòng Âm thanh: nhạc nền và giọng đọc")
-    if not os.environ.get("ELEVENLABS_API_KEY"):
-        G.block("sound", "setup:elevenlabs", "Khóa ElevenLabs", ["Chưa có khóa ElevenLabs để tạo nhạc nền và giọng đọc."], kind="setup",
-                action="Nhập khóa ElevenLabs (gói trả phí để dùng thương mại) trong 🧰 Công cụ, rồi bấm ▶ Chạy hết.")
+    eleven = sound.elevenStatus()
+    noEleven = bool(eleven) and G.passed("setup:elevenlabs")  # bạn đã “Cho qua”: làm tiếp không có nhạc và giọng
+    if eleven and not noEleven:
+        G.block("sound", "setup:elevenlabs", "Khóa ElevenLabs", [eleven], kind="setup",
+                action=eleven + " Rồi bấm ▶ Chạy hết. Nếu muốn dựng trước không có nhạc và giọng, bấm “Cho qua”.")
     G.step("sound", "editStyle", "editStyle", "Học cách đối thủ chọn nhạc và edit",
            make=lambda fb: sound.learnStyle(base, a.api, fb), exists=lambda: os.path.exists(sound.stylePath(base)),
            rules=lambda: sound.checkStyle(base), material=lambda: readText(sound.stylePath(base)))
@@ -557,17 +633,41 @@ def runTeam(a, B):
            rules=lambda: [] if sound.cues(base) else ["Kế hoạch nhạc trống."],
            material=lambda: "### CHƯƠNG\n" + "\n".join(f"- {c['id']}: {c.get('mood')} · {c.get('summary')}" for c in loadF()["chapters"])
                             + "\n\n### KẾ HOẠCH NHẠC\n" + readText(sound.planPath(base)))
-    G.step("sound", "music", "musicFiles", "Tạo nhạc nền (ElevenLabs Music)",
+    if noEleven:
+        B.say("sound", "Bỏ qua nhạc nền và giọng đọc (chưa có khóa ElevenLabs dùng được, bạn chọn Cho qua).")
+    else:
+      G.step("sound", "music", "musicFiles", "Tạo nhạc nền (ElevenLabs Music)",
            make=lambda fb: sound.makeMusic(base),
            exists=lambda: bool(sound.cues(base)) and not sound.checkMusic(base),
            rules=lambda: sound.checkMusic(base), redo=lambda: [os.remove(os.path.join(out, "music", f"{q['id']}.mp3"))
                                                               for q in sound.cues(base) if os.path.exists(os.path.join(out, "music", f"{q['id']}.mp3"))
                                                               and os.path.getsize(os.path.join(out, "music", f"{q['id']}.mp3")) < 20000])
-    if getattr(a, "voice", True) is False:
-        B.say("sound", "Bỏ qua giọng đọc (đã tắt).")
+    if getattr(a, "voice", True) is False or noEleven:
+        B.say("sound", "Bỏ qua giọng đọc." if noEleven else "Bỏ qua giọng đọc (đã tắt).")
     else:
-        G.step("sound", "voice", "voice", "Đọc thoại và lời dẫn (ElevenLabs)", make=lambda fb: cmdVoice(a),
-               rules=lambda: sound.checkVoice(base))
+        sound.loadCast(base)
+        cmdBuild(argparse.Namespace(folder=a.folder, out=None))  # voice_lines.csv theo giọng mới nhất
+        rows = list(csv.DictReader(open(os.path.join(out, "voice_lines.csv"), encoding="utf-8-sig")))
+        need = sorted({r["speaker"] for r in rows if not r["voice_id"]})
+        if need:
+            try:
+                cast = sound.autoCast(base, loadF(), need)
+                if cast:
+                    B.say("sound", f"Tự chọn giọng cho {len(cast)} người nói (xem output/voice_cast.md, đổi được trong ⚙ Cài đặt).")
+                    cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+            except Exception as e:
+                B.say("sound", f"Chưa tự chọn được giọng: {str(e)[:150]}")
+        noVoice = [x for x in sound.checkVoice(base) if x.startswith("Chưa có voice_id") or x.startswith("Chưa có danh sách")]
+        skipVoice = G.passed("setup:voice") and bool(noVoice)  # bạn đã bấm “Cho qua”: làm tiếp không có giọng
+        if skipVoice:
+            B.say("sound", "Bỏ qua giọng đọc (bạn chọn Cho qua khi chưa có voice_id).")
+        elif noVoice and not G.passed("voice"):
+            G.block("sound", "setup:voice", "Chọn giọng đọc ElevenLabs", noVoice, kind="setup",
+                    action="Vào ⚙ Cài đặt › ElevenLabs: nhập VOICE_NARRATOR (giọng dẫn chuyện) và VOICE_MAP (mỗi dòng TAG=voice_id cho nhân vật có thoại), "
+                           "rồi bấm ▶ Chạy hết. Nếu chưa muốn làm giọng, bấm “Cho qua”.")
+        if not skipVoice:
+            G.step("sound", "voice", "voice", "Đọc thoại và lời dẫn (ElevenLabs)", make=lambda fb: cmdVoice(a),
+                   rules=lambda: sound.checkVoice(base))
     B.set("sound", status="xong")
 
     # 7. Dựng phim (CapCut)
@@ -575,7 +675,7 @@ def runTeam(a, B):
     name = os.path.basename(os.path.abspath(base))
     G.forget("edit")  # clip/giọng/nhạc có thể đã đổi: luôn dựng lại timeline
     G.step("edit", "edit", "edit", "Dựng timeline, phụ đề, bản nháp CapCut", make=lambda fb: capcut.writePackage(base, name),
-           rules=lambda: capcut.checkEdit(base, mode), material=lambda: readText(os.path.join(out, "capcut", "edit_plan.md")))
+           rules=lambda: capcut.checkEdit(base, mode, voice=getattr(a, "voice", True) is not False and not G.passed("setup:voice") and not noEleven), material=lambda: readText(os.path.join(out, "capcut", "edit_plan.md")))
     B.set("edit", status="xong")
 
     # 8. Phát hành

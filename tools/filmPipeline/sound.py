@@ -4,7 +4,7 @@ Nhạc tạo bằng ElevenLabs Music (AI huấn luyện trên nhạc có giấy 
 của ElevenLabs; app ghi nguồn, model, ngày tạo, gói đang dùng vào output/music/LICENSE.md để làm bằng chứng.
 Âm lượng: nhạc đặt thấp hơn giọng MUSIC_UNDER_VOICE_DB (mặc định -20 dB) khi dựng trong CapCut.
 """
-import csv, datetime, json, os, urllib.request
+import csv, datetime, json, os, urllib.error, urllib.request
 import core, llm
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -165,3 +165,84 @@ def checkVoice(base):
     if miss:
         issues.append(f"Còn {len(miss)} câu chưa có file giọng (vd {', '.join(miss[:5])}).")
     return issues
+
+
+# ---------- kiểm tra khóa và tự chọn giọng ----------
+def elevenStatus():
+    """'' nếu khóa ElevenLabs dùng được; còn lại là câu báo lỗi cho bạn."""
+    key = env("ELEVENLABS_API_KEY")
+    if not key:
+        return "Chưa nhập khóa ElevenLabs (⚙ Cài đặt › ElevenLabs)."
+    try:
+        urllib.request.urlopen(urllib.request.Request("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key}), timeout=30)
+        return ""
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return ("Khóa ElevenLabs không hợp lệ (máy chủ báo sai khóa). Vào elevenlabs.io › Developers › API Keys tạo khóa mới "
+                    "(bắt đầu bằng sk_), dán vào ⚙ Cài đặt › ElevenLabs.")
+        return f"ElevenLabs báo lỗi {e.code} khi kiểm tra khóa."
+    except Exception as e:
+        return f"Không kết nối được ElevenLabs: {str(e)[:120]}"
+
+
+def castPath(base):
+    return os.path.join(base, "output", "voice_cast.json")
+
+
+def loadCast(base):
+    """Giọng đã tự chọn trước đó: nạp vào VOICE_NARRATOR / VOICE_MAP (giá trị bạn tự nhập trong Cài đặt luôn được ưu tiên)."""
+    try:
+        cast = json.load(open(castPath(base), encoding="utf-8"))
+    except Exception:
+        return {}
+    mine = {l.partition("=")[0].strip() for l in env("VOICE_MAP").splitlines() if "=" in l}
+    if not env("VOICE_NARRATOR") and cast.get("NARRATOR"):
+        os.environ["VOICE_NARRATOR"] = cast["NARRATOR"]
+    extra = [f"{t}={v}" for t, v in cast.items() if t != "NARRATOR" and t not in mine]
+    if extra:
+        os.environ["VOICE_MAP"] = "\n".join([env("VOICE_MAP")] + extra).strip()
+    return cast
+
+
+def autoCast(base, film, speakers):
+    """Chưa có giọng cho người nói nào: tự chọn trong thư viện giọng của tài khoản ElevenLabs theo giới tính và tuổi
+    (đọc từ mô tả nhân vật), mỗi người một giọng khác nhau nếu đủ. Ghi output/voice_cast.json; bạn đổi được trong Cài đặt."""
+    key = env("ELEVENLABS_API_KEY")
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": key})
+    voices = json.loads(urllib.request.urlopen(req, timeout=60).read()).get("voices", [])
+    if not voices:
+        return {}
+    lab = lambda v, k: str((v.get("labels") or {}).get(k, "")).lower()
+
+    def want(tag):
+        if tag == "NARRATOR":
+            return "male", "middle", True
+        a = film["assets"].get(tag, {})
+        txt = " ".join(str(a.get(k) or "") for k in ("tag", "name", "anchor", "look", "note")).lower()
+        fem = any(w in txt for w in ("woman", "female", "girl", "lady", "mother", "queen", "widow", "daughter", "mulher", "menina",
+                                    "mãe", "rainha", "senhora", "moça", "jovem mulher", "filha", "viúva", "she ", "her "))
+        old = any(w in txt for w in ("old", "elder", "aged", "grey hair", "gray hair", "white beard", "idoso", "velho", "velha", "ancião"))
+        young = any(w in txt for w in ("child", "boy", "kid", "teen", "young", "menino", "criança", "jovem"))
+        return ("female" if fem else "male"), ("old" if old else "young" if young else "middle"), False
+
+    cast, used = {}, {}
+    for tag in speakers:
+        g, age, narr = want(tag)
+        def score(v):
+            s = 0
+            s += 4 if lab(v, "gender") == g else 0
+            s += 2 if age in lab(v, "age") else 0
+            s += 2 if narr and any(w in lab(v, "use_case") + lab(v, "description") for w in ("narrat", "documentary", "story")) else 0
+            s -= 3 * used.get(v["voice_id"], 0)  # mỗi nhân vật một giọng khác nếu được
+            return s
+        v = max(voices, key=score)
+        cast[tag] = v["voice_id"]
+        used[v["voice_id"]] = used.get(v["voice_id"], 0) + 1
+    os.makedirs(os.path.dirname(castPath(base)), exist_ok=True)
+    json.dump(cast, open(castPath(base), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    names = {v["voice_id"]: v.get("name") for v in voices}
+    with open(os.path.join(base, "output", "voice_cast.md"), "w", encoding="utf-8") as f:
+        f.write("# Giọng đọc tự chọn (đổi trong ⚙ Cài đặt › ElevenLabs › VOICE_MAP: TAG=voice_id)\n\n"
+                + "\n".join(f"- {t}: {names.get(v)} ({v})" for t, v in cast.items()) + "\n")
+    loadCast(base)
+    return cast
