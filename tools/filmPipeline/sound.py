@@ -177,6 +177,13 @@ def elevenStatus():
         urllib.request.urlopen(urllib.request.Request("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key}), timeout=30)
         return ""
     except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace").lower()
+        except Exception:
+            body = ""
+        if "permission" in body:
+            return ("Khóa ElevenLabs đúng nhưng thiếu quyền. Tạo khóa mới ở elevenlabs.io › Developers › API Keys, tắt “Restrict Key” "
+                    "(hoặc bật: Text to Speech, Voices Read, Music, User Read, Models Read), dán vào ⚙ Cài đặt › ElevenLabs.")
         if e.code in (401, 403):
             return ("Khóa ElevenLabs không hợp lệ (máy chủ báo sai khóa). Vào elevenlabs.io › Developers › API Keys tạo khóa mới "
                     "(bắt đầu bằng sk_), dán vào ⚙ Cài đặt › ElevenLabs.")
