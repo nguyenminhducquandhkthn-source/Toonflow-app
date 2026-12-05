@@ -11,6 +11,22 @@ def post(url, headers, body, timeout=900):
 GEMINI_FALLBACK = ["gemini-3.5-flash", "gemini-flash-latest"]
 
 
+class GeminiQuota(SystemExit):
+    """Gemini hết hạn mức (vd gói miễn phí 20 lượt/ngày): chờ vài giờ, thử lại liên tục vô ích."""
+    def __init__(self, msg, wait):
+        super().__init__(msg)
+        self.wait = wait
+
+
+def quotaWait(body):
+    """Đọc lỗi 429 của Gemini: trả số giây phải chờ nếu là hết hạn mức dài (theo ngày/gói miễn phí), không thì None."""
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    wait = float(m.group(1)) if m else 0
+    if wait >= 600 or "PerDay" in body:
+        return max(wait, 3600) if "PerDay" in body else wait
+    return None
+
+
 def geminiPost(model, key, body, timeout=900):
     """Gọi Gemini; model đã bị Google ngừng (HTTP 404) thì tự chuyển sang model mới hơn và báo một dòng."""
     tried = []
@@ -21,6 +37,14 @@ def geminiPost(model, key, body, timeout=900):
                 print(f"   (model Gemini {', '.join(tried)} không còn dùng được, đã dùng {m}; nên đổi trong ⚙ Cài đặt)")
             return res
         except urllib.error.HTTPError as e:
+            if e.code == 429:
+                body = e.read().decode(errors="ignore")
+                wait = quotaWait(body)
+                if wait is not None:
+                    free = "free_tier" in body
+                    raise GeminiQuota(f"Hết lượt Gemini{' (khóa đang ở gói MIỄN PHÍ)' if free else ''}, Google báo chờ khoảng "
+                                      f"{max(1, round(wait / 3600))} giờ.", wait)
+                raise urllib.error.HTTPError(e.url, e.code, e.msg, e.headers, __import__("io").BytesIO(body.encode()))
             if e.code != 404:
                 raise
             tried.append(m)
@@ -123,11 +147,38 @@ def callGemini(system, user, search=False):
     return "".join(p.get("text", "") for p in cand["content"]["parts"])
 
 
+def claudeVision(system, parts, maxTokens=4096):
+    """Claude xem ảnh. parts: danh sách ("text", chuỗi) hoặc ("image", đường dẫn). Ảnh được thu về cạnh dài 1568px JPEG."""
+    import base64, io
+    from PIL import Image
+    key = os.environ.get("ANTHROPIC_API_KEY") or exit("Chưa có khóa Claude để Phòng Duyệt xem ảnh.")
+    content = []
+    for kind, v in parts:
+        if kind == "text":
+            content.append({"type": "text", "text": v})
+            continue
+        im = Image.open(v)
+        im = im.convert("RGB")
+        im.thumbnail((1568, 1568))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                    "data": base64.b64encode(buf.getvalue()).decode()}})
+    body = {"model": os.environ.get("REVIEW_CLAUDE_MODEL") or "claude-sonnet-5-5", "max_tokens": maxTokens,
+            "system": system, "messages": [{"role": "user", "content": content}]}
+    res = post("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body, 300)
+    u = res.get("usage", {})
+    usage("claude", u.get("input_tokens"), u.get("output_tokens"))
+    return "".join(b.get("text", "") for b in res["content"] if b.get("type") == "text")
+
+
 def call(api, system, user, search=False, mcp=None):
     """Gọi AI đã chọn; tự thử lại 1 lần nếu lỗi mạng/quá tải. mcp chỉ dùng với Claude."""
     for attempt in (1, 2):
         try:
             return callClaude(system, user, search, mcp) if api == "claude" else callGemini(system, user, search)
+        except GeminiQuota:
+            raise
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="ignore")[:500]
             if attempt == 2 or e.code not in (429, 500, 502, 503, 529):

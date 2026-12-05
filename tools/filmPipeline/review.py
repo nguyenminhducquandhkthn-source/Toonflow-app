@@ -168,6 +168,11 @@ class Gate:
                            else self.aiText(kind, title, material()))
                     err = None
                     break
+                except llm.GeminiQuota as e:
+                    self.B.set("review", status="chờ", task="")
+                    self.block(dept or "review", item, title, [f"Hết lượt Gemini: {e}"], kind="setup",
+                               action="Chọn một cách: (1) bật trả phí cho khóa Gemini ở aistudio.google.com › API Keys › Set up billing; "
+                                      "(2) trong ⚙ Cài đặt đặt “Phòng Duyệt chấm ảnh/clip bằng” = claude (hoặc auto). Rồi bấm ▶ Chạy hết.")
                 except (SystemExit, Exception) as e:
                     err = e
                     print(f"   (Phòng Duyệt chưa gọi được AI, thử lại: {str(e)[:200]})", flush=True)
@@ -207,13 +212,93 @@ class Gate:
                       "lỗi MỚI nếu nghiêm trọng; ý muốn làm hay hơn mới thì ghi vào \"notes\", không trừ điểm.\n")
         return out + "\n"
 
+    def engine(self):
+        """Ai chấm ảnh/clip: REVIEW_ENGINE = gemini (mặc định) | claude | auto (Gemini, hết lượt thì chuyển Claude)."""
+        e = env("REVIEW_ENGINE", "gemini").lower()
+        if e == "claude" or getattr(self, "geminiOut", False) or (e == "auto" and not env("GEMINI_API_KEY")):
+            return "claude"
+        return "gemini"
+
+    def withFallback(self, gem, cla):
+        """Chạy bằng Gemini; Gemini hết lượt mà REVIEW_ENGINE=auto và có khóa Claude thì chuyển Claude cho cả lượt chạy."""
+        if self.engine() == "claude":
+            return cla()
+        try:
+            return gem()
+        except llm.GeminiQuota as e:
+            if env("REVIEW_ENGINE", "gemini").lower() == "auto" and env("ANTHROPIC_API_KEY"):
+                self.geminiOut = True
+                print(f"   ({e} Phòng Duyệt chuyển sang Claude cho phần còn lại của lượt chạy.)", flush=True)
+                return cla()
+            raise
+
     def aiText(self, kind, title, text):
         user = f"## BƯỚC: {title}\n" + self.head(kind) + f"## KẾT QUẢ CẦN CHẤM\n{text[:90000]}"
-        data = llm.extractJson(llm.call(self.api, SYSTEM, user))
+        api = "claude" if (self.api == "gemini" and getattr(self, "geminiOut", False)) else self.api
+        if api == "gemini":
+            raw = self.withFallback(lambda: llm.call("gemini", SYSTEM, user), lambda: llm.call("claude", SYSTEM, user))
+        else:
+            raw = llm.call(api, SYSTEM, user)
+        data = llm.extractJson(raw)
         data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore(kind))
         return data
 
     def aiVideo(self, kind, path, desc):
+        return self.withFallback(lambda: self.geminiVideo(kind, path, desc), lambda: self.claudeVideo(kind, path, desc))
+
+    def aiImage(self, kind, paths, desc):
+        return self.withFallback(lambda: self.geminiImage(kind, paths, desc), lambda: self.claudeImage(kind, paths, desc))
+
+    def claudeImage(self, kind, paths, desc):
+        """Claude xem ảnh: paths[0] là ảnh cần chấm, các ảnh sau là tham chiếu."""
+        parts = []
+        for i, p in enumerate(paths):
+            parts += [("text", "ẢNH CẦN CHẤM:" if i == 0 else f"ẢNH THAM CHIẾU {i} ({os.path.splitext(os.path.basename(p))[0]}):"), ("image", p)]
+        parts.append(("text", self.head(kind) + f"## ẢNH PHẢI THỂ HIỆN\n{desc[:6000]}"))
+        return self.score(kind, llm.claudeVision(SYSTEM, parts))
+
+    def claudeVideo(self, kind, path, desc):
+        """Claude không xem được video: cắt 6 khung hình đều nhau bằng ffmpeg rồi cho Claude chấm theo thứ tự."""
+        frames = self.keyframes(path, 6)
+        parts = [("text", f"Đây là {len(frames)} khung hình cắt đều theo thời gian từ MỘT clip (không có tiếng). Chấm clip qua các khung này; "
+                          "chuyển động/âm thanh không thấy được thì đừng trừ điểm.")]
+        for i, f in enumerate(frames):
+            parts += [("text", f"KHUNG {i + 1}/{len(frames)}:"), ("image", f)]
+        parts.append(("text", self.head(kind) + f"## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"))
+        return self.score(kind, llm.claudeVision(SYSTEM, parts))
+
+    def keyframes(self, path, n):
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            raise RuntimeError("Máy chưa có ffmpeg để cắt khung hình clip cho Claude chấm.")
+        out = os.path.join(tempfile.gettempdir(), "rocesfilm_frames")
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        dur = 8.0
+        probe = shutil.which("ffprobe")
+        if probe:
+            try:
+                dur = float(subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True,
+                                           text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip())
+            except Exception:
+                pass
+        frames = []
+        for i in range(n):
+            f = os.path.join(out, f"f{i}.jpg")
+            subprocess.run([ff, "-y", "-loglevel", "error", "-ss", f"{dur * (i + 0.5) / n:.2f}", "-i", path, "-frames:v", "1", "-vf", "scale=-2:720", f],
+                           timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if os.path.exists(f):
+                frames.append(f)
+        if not frames:
+            raise RuntimeError(f"Không cắt được khung hình nào từ {os.path.basename(path)}.")
+        return frames
+
+    def score(self, kind, raw):
+        data = llm.extractJson(raw)
+        data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore(kind))
+        return data
+
+    def geminiVideo(self, kind, path, desc):
         """Gemini xem clip (gửi thẳng file mp4 nhỏ hơn 18 MB). Không có khóa Gemini thì chỉ chấm theo quy tắc."""
         key = env("GEMINI_API_KEY")
         if not key:
@@ -233,7 +318,7 @@ class Gate:
         data["pass"] = bool(data.get("pass")) and float(data.get("score") or 0) >= float(minScore(kind))
         return data
 
-    def aiImage(self, kind, paths, desc):
+    def geminiImage(self, kind, paths, desc):
         """Gemini xem ảnh. paths[0] là ảnh cần chấm, các ảnh sau là ảnh tham chiếu để so độ giống."""
         key = env("GEMINI_API_KEY")
         if not key:

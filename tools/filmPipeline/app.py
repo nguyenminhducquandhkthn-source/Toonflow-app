@@ -92,7 +92,9 @@ toolSchema = [
         {"key": "AUTO_FIX", "label": "Tự xử lý khi đang chạy mà gặp lỗi (nhận bản tốt nhất, đổi hồ sơ Flow, chờ rồi thử lại): on/off", "ph": "on"},
         {"key": "REVIEW_MEDIA_MIN_SCORE", "label": "Điểm đạt cho ảnh/clip (tốn lượt thật)", "ph": "7.5"},
         {"key": "REVIEW_MEDIA_MAX_REDO", "label": "Số lần vẽ/quay lại tối đa mỗi ảnh/clip; hết lượt thì nhận bản tốt nhất (trừ lỗi nặng)", "ph": "2"},
-        {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"}]},
+        {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"},
+        {"key": "REVIEW_ENGINE", "label": "Phòng Duyệt chấm ảnh/clip bằng (gemini | claude | auto = Gemini, hết lượt thì Claude)", "ph": "gemini"},
+        {"key": "REVIEW_CLAUDE_MODEL", "label": "Model Claude chấm ảnh/clip", "ph": "claude-sonnet-5-5"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
         {"key": "MUSIC_UNDER_VOICE_DB", "label": "Nhạc thấp hơn giọng bao nhiêu dB (để trống = theo đối thủ, mặc định -20)", "ph": "-20"}]},
@@ -440,6 +442,8 @@ def autoDecide():
         if kind == "credit" and n <= 8:
             autopilot["spent"].clear()
             return 3 * 3600, "mọi hồ sơ Flow đều hết lượt, chờ 3 giờ rồi thử lại", lambda: os.remove(os.path.join(rdir, "blocked.json"))
+        return None
+    if "hết lượt gemini" in low:  # hạn mức theo ngày: thử lại vô ích, cần bạn bật trả phí hoặc đổi sang Claude
         return None
     temp = any(w in low for w in ("không gọi được ai", "mạng", "quá tải", "timed out", "timeout", "429", "503", "502", "500",
                                    "lỗi chưa lường trước", "lỗi gflow", "gflow lỗi", "thử lại"))
