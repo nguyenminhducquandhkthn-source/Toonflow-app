@@ -1,0 +1,285 @@
+{
+  "date": "2026-12-03",
+  "language": "en",
+  "channel": {
+    "handle": "",
+    "subscribers": null,
+    "notes": "Chưa kết nối kênh YouTube với vidIQ nên chưa phân tích được video của kênh."
+  },
+  "keywords": [
+    {
+      "keyword": "phim kinh thánh",
+      "monthlySearch": 34650,
+      "volume": 68,
+      "competition": 35,
+      "overall": 67,
+      "growthPct": null,
+      "markets": "VN 100%"
+    },
+    {
+      "keyword": "phim kinh thánh cựu ước",
+      "monthlySearch": 9088,
+      "volume": 59,
+      "competition": 20,
+      "overall": 67,
+      "growthPct": null,
+      "markets": ""
+    },
+    {
+      "keyword": "phim kinh thánh hoạt hình",
+      "monthlySearch": 13807,
+      "volume": 62,
+      "competition": 14,
+      "overall": 71,
+      "growthPct": null,
+      "markets": ""
+    },
+    {
+      "keyword": "phim kinh thánh công giáo",
+      "monthlySearch": 4109,
+      "volume": 54,
+      "competition": 16,
+      "overall": 66,
+      "growthPct": null,
+      "markets": ""
+    },
+    {
+      "keyword": "samson full movie",
+      "monthlySearch": 27802,
+      "volume": 66,
+      "competition": 28,
+      "overall": 69,
+      "growthPct": null,
+      "markets": ""
+    },
+    {
+      "keyword": "samson movie",
+      "monthlySearch": 55869,
+      "volume": 71,
+      "competition": 28,
+      "overall": 71,
+      "growthPct": 126.1,
+      "markets": "IN 28%, PK 11%, VN 6%"
+    },
+    {
+      "keyword": "full biblical movie",
+      "monthlySearch": 76149,
+      "volume": 73,
+      "competition": 67,
+      "overall": 57,
+      "growthPct": 59.7,
+      "markets": "BR 15%, PK 15%, VN 15%"
+    },
+    {
+      "keyword": "samson bible movie",
+      "monthlySearch": 9678,
+      "volume": 59,
+      "competition": 28,
+      "overall": 64,
+      "growthPct": null,
+      "markets": ""
+    },
+    {
+      "keyword": "samson and delilah full movie",
+      "monthlySearch": 17852,
+      "volume": 63,
+      "competition": 28,
+      "overall": 67,
+      "growthPct": -52.5,
+      "markets": ""
+    },
+    {
+      "keyword": "samson and delilah",
+      "monthlySearch": 106068,
+      "volume": 75,
+      "competition": 61,
+      "overall": 61,
+      "growthPct": -63.7,
+      "markets": "US 28%, VN 19%, NG 11%"
+    },
+    {
+      "keyword": "samson bible story",
+      "monthlySearch": 34834,
+      "volume": 68,
+      "competition": 42,
+      "overall": 64,
+      "growthPct": -45.2,
+      "markets": ""
+    },
+    {
+      "keyword": "book of judges",
+      "monthlySearch": 22057,
+      "volume": 65,
+      "competition": 49,
+      "overall": 59,
+      "growthPct": -57.1,
+      "markets": ""
+    },
+    {
+      "keyword": "bible stories",
+      "monthlySearch": 2300386,
+      "volume": 95,
+      "competition": 50,
+      "overall": 77,
+      "growthPct": null,
+      "markets": "US 18%, NG 13%, BR 9%"
+    }
+  ],
+  "outliers": [
+    {
+      "videoId": "Qj-SNsRaLDQ",
+      "title": "Samson (2026) The Strongest Man in the Bible | Full Biblical Movie 4K",
+      "channel": "Forever Moments",
+      "subscribers": 2000,
+      "views": 266200,
+      "breakout": 417,
+      "duration": "25:05",
+      "aiLabel": true
+    },
+    {
+      "videoId": "wZPwAs1LhaI",
+      "title": "Acts of the Apostles | Complete Unabridged Book of Acts",
+      "channel": "Lumo Project Films",
+      "subscribers": 83100,
+      "views": 272400,
+      "breakout": 226,
+      "duration": "3:52:14",
+      "aiLabel": false
+    },
+    {
+      "videoId": "b7Y1ifcBJug",
+      "title": "The Book of Joshua | Full Movie 4K",
+      "channel": "The Bible: A Cinematic Series",
+      "subscribers": 12400,
+      "views": 594200,
+      "breakout": 21,
+      "duration": "1:33:37",
+      "aiLabel": true
+    },
+    {
+      "videoId": "UBGDtZaJuYo",
+      "title": "GENESIS – The Movie (2027) The First 6,000 Years of Human History",
+      "channel": "Power of Wisdom",
+      "subscribers": 387000,
+      "views": 823400,
+      "breakout": 15,
+      "duration": "1:58:12",
+      "aiLabel": true
+    },
+    {
+      "videoId": "ZiPx5u0znhY",
+      "title": "SAMSON AND DELILAH: THE STRONGEST MAN IN ISRAEL | Full Biblical Movie (2026) 4K",
+      "channel": "Ascendant Films",
+      "subscribers": 1200,
+      "views": 10100,
+      "breakout": 13,
+      "duration": "22:50",
+      "aiLabel": false
+    },
+    {
+      "videoId": "mBJKknnOkrY",
+      "title": "SAMSON (2026) The Man Who Tore a Lion Apart With His Hands | Full Movie 4K",
+      "channel": "Genesis Saga Films",
+      "subscribers": 1300,
+      "views": 15800,
+      "breakout": 12,
+      "duration": "53:31",
+      "aiLabel": false
+    },
+    {
+      "videoId": "s7y53e4AQHk",
+      "title": "Her Beauty Captivated a King... | SINS OF JEZEBEL | Full Movie",
+      "channel": "Cinema Epoch",
+      "subscribers": 185000,
+      "views": 18200,
+      "breakout": 12,
+      "duration": "1:15:13",
+      "aiLabel": false
+    },
+    {
+      "videoId": "nT1AkO7nZGM",
+      "title": "ELISHA – The Movie (2026) | The Double Portion | Full Biblical Movie in 4K",
+      "channel": "Unraveling the Scriptures",
+      "subscribers": 880000,
+      "views": 5600000,
+      "breakout": 3.8,
+      "duration": "1:45:19",
+      "aiLabel": true
+    }
+  ],
+  "topics": [
+    {
+      "id": "T1",
+      "topic": "Samson: sức mạnh, phản bội và sự hy sinh",
+      "angle": "Kể qua mắt một người lính Philistine sống sót, kết ở đền Dagon",
+      "why": "Video Samson của kênh 2K sub đạt 266K view (417x) 2 tuần trước; 'samson movie' 55.9K lượt tìm/tháng, +126%, cạnh tranh 28 (thấp). Nhóm Samson đang nổi, cần ra sớm.",
+      "keywords": [
+        "samson movie",
+        "samson full movie",
+        "samson bible movie",
+        "full biblical movie"
+      ],
+      "evidence": [
+        "Qj-SNsRaLDQ",
+        "ZiPx5u0znhY",
+        "mBJKknnOkrY"
+      ],
+      "score": 90,
+      "targetMinutes": 90
+    },
+    {
+      "id": "T2",
+      "topic": "Các nhà tiên tri: Elijah và Elisha",
+      "angle": "Cuộc chiến của Elijah với Jezebel và các tiên tri Baal, truyền áo choàng cho Elisha",
+      "why": "ELISHA đạt 5.6M view, 2.4K view/giờ trên kênh 880K sub; Jezebel 12x breakout. Thể loại tiên tri hợp style guide (chiaroscuro, đền thờ).",
+      "keywords": [
+        "full biblical movie",
+        "bible stories"
+      ],
+      "evidence": [
+        "nT1AkO7nZGM",
+        "s7y53e4AQHk"
+      ],
+      "score": 80,
+      "targetMinutes": 110
+    },
+    {
+      "id": "T3",
+      "topic": "Joshua và cuộc chinh phục Canaan (thành Jericho)",
+      "angle": "Trận Jericho từ góc nhìn Rahab bên trong tường thành",
+      "why": "The Book of Joshua 594K view (21x) trên kênh 12K sub; nhiều cảnh đại quân hợp thư viện preset hành quân/thành thất thủ.",
+      "keywords": [
+        "full biblical movie",
+        "book of judges"
+      ],
+      "evidence": [
+        "b7Y1ifcBJug"
+      ],
+      "score": 75,
+      "targetMinutes": 100
+    }
+  ],
+  "chosen": "T1",
+  "titles": [
+    {
+      "title": "How Samson Lost Everything | The Strongest Man in the Bible | Full Movie 4K",
+      "score": 96
+    },
+    {
+      "title": "The Rise and Fall of Samson | Full Biblical Movie 4K",
+      "score": 94
+    },
+    {
+      "title": "Samson vs. The Philistines | The Biblical Epic of Strength | Full Movie 4K (2026)",
+      "score": 92
+    },
+    {
+      "title": "Samson: The Strongest Man in the Bible | Full Biblical Epic Movie 4K (2026)",
+      "score": 91
+    },
+    {
+      "title": "SAMSON AND DELILAH: The Ultimate Betrayal | Full Biblical Movie 4K (2026)",
+      "score": 90
+    }
+  ]
+}
