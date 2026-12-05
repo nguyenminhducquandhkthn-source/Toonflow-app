@@ -4,7 +4,7 @@
     python app.py            mở http://localhost:8765
     python app.py --port 9000 --films D:/Phim
 """
-import argparse, contextlib, datetime, io, json, mimetypes, os, re, sys, threading, traceback, unicodedata, urllib.parse, webbrowser
+import argparse, contextlib, time, datetime, io, json, mimetypes, os, re, sys, threading, traceback, unicodedata, urllib.parse, webbrowser
 
 # Mở bằng lối tắt (pythonw) thì không có cửa sổ dòng lệnh: ghi mọi thông báo và lỗi vào rocesFilm.log cạnh app.
 if sys.stdout is None or sys.stderr is None:
@@ -89,6 +89,7 @@ toolSchema = [
         {"key": "REVIEW_AI", "label": "Chấm bằng AI sau mỗi bước: on / off (off = chỉ kiểm tra quy tắc)", "ph": "on"},
         {"key": "REVIEW_MIN_SCORE", "label": "Điểm tối thiểu để ĐẠT (0–10). Phòng Duyệt chấm cả lỗi lẫn khả năng viral (hook, giữ chân, tò mò)", "ph": "8.5"},
         {"key": "REVIEW_MAX_REDO", "label": "Số lần trả về sửa tối đa mỗi mục, quá thì dừng hỏi bạn", "ph": "5"},
+        {"key": "AUTO_FIX", "label": "Tự xử lý khi đang chạy mà gặp lỗi (nhận bản tốt nhất, đổi hồ sơ Flow, chờ rồi thử lại): on/off", "ph": "on"},
         {"key": "REVIEW_MEDIA_MIN_SCORE", "label": "Điểm đạt cho ảnh/clip (tốn lượt thật)", "ph": "7.5"},
         {"key": "REVIEW_MEDIA_MAX_REDO", "label": "Số lần vẽ/quay lại tối đa mỗi ảnh/clip; hết lượt thì nhận bản tốt nhất (trừ lỗi nặng)", "ph": "2"},
         {"key": "REVIEW_VIDEO_MODEL", "label": "Model Gemini xem clip", "ph": "gemini-3.5-flash"}]},
@@ -330,8 +331,9 @@ def startNewAuto(body):
             os.rename(base, filmPath(name))
             job["film"], base = name, filmPath(name)
             print(f"Đặt tên phim theo chủ đề AI chọn: {name}")
-        film.cmdAuto(ns(folder=base, api=api, redo=False, idea=None,
-                        pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True)))
+        args = dict(folder=base, api=api, redo=False, idea=None, pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True))
+        autopilot.update(base=base, args=args, tries={}, approved=0, until=None, note="")
+        film.cmdAuto(ns(**args))
     runJob(f"Phim mới · Chạy hết · {api}", work, film=tmp)
     return tmp
 
@@ -346,10 +348,10 @@ def startAction(name, body):
             file = os.path.join(base, "research", "brief.md")
         runJob(f"{stage} · {body.get('file', '')} · {api}", lambda: film.cmdAi(ns(stage=stage, folder=base, file=file, api=api)))
     elif act == "auto":
-        runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(folder=base, api=api, redo=bool(body.get("redo")),
-                                                             idea=(body.get("idea") or "").strip() or None,
-                                                             pause="outline" if body.get("pauseOutline") else "",
-                                                             voice=body.get("voice", True))))
+        autoArgs = dict(folder=base, api=api, redo=bool(body.get("redo")), idea=(body.get("idea") or "").strip() or None,
+                        pause="outline" if body.get("pauseOutline") else "", voice=body.get("voice", True))
+        autopilot.update(base=base, args=dict(autoArgs, redo=False, idea=None), tries={}, approved=0, until=None, note="")
+        runJob(f"Chạy hết · {api}", lambda: film.cmdAuto(ns(**autoArgs)), film=name)
     elif act == "airesearch":
         runJob(f"AI nghiên cứu web · {api}", lambda: film.cmdAiResearch(ns(folder=base, api=api, idea=(body.get("idea") or "").strip() or None)))
     elif act == "check":
@@ -362,6 +364,121 @@ def startAction(name, body):
         runJob("Đọc thoại ElevenLabs", lambda: film.cmdVoice(ns(folder=base)))
     else:
         raise ValueError(f"Không rõ thao tác {act}")
+
+
+# ---------- tự xử lý khi đang chạy (AUTO_FIX) ----------
+def readJson(p, d):
+    try:
+        return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else d
+    except Exception:
+        return d
+
+
+autopilot = dict(base=None, args=None, tries={}, approved=0, until=None, note="")
+AUTO_APPROVE_MAX = 40  # mỗi lượt Chạy hết tự “Cho qua” tối đa ngần này mục chất lượng, quá thì dừng hỏi bạn
+
+
+def autoLog(msg):
+    stamp = datetime.datetime.now().strftime("%H:%M")
+    job["log"] += f"\n🤖 Tự xử lý {stamp}: {msg}\n"
+    autopilot["note"] = f"{stamp} {msg}"
+    try:
+        with open(os.path.join(autopilot["base"], "review", "autopilot.log"), "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M} {msg}\n")
+    except Exception:
+        pass
+
+
+def autoDecide():
+    """Lượt Chạy hết vừa dừng: tự xử lý được thì trả (số giây chờ, việc làm trước khi chạy lại); không thì None (dừng hỏi bạn).
+    - Phòng Duyệt chặn vì chất lượng: nhận bản hiện tại, ghi vào review/needs_look.json để bạn xem sau, chạy tiếp.
+    - Hết credit/lượt Flow: đổi sang hồ sơ Flow khác đã đăng nhập; hết cả thì chờ 3 giờ (lượt ảnh hồi theo ngày) rồi thử lại.
+    - Lỗi mạng, AI không gọi được, lỗi bất ngờ: chờ rồi thử lại (tăng dần, tối đa 6 lần cho cùng một chỗ).
+    - Việc cần chính bạn (khóa API sai, duyệt chi phí, đọc dàn ý, đăng nhập lần đầu): dừng và nói rõ việc cần làm."""
+    base = autopilot["base"]
+    rdir = os.path.join(base, "review")
+    b = readJson(os.path.join(rdir, "blocked.json"), None)
+    tries = autopilot["tries"]
+    if b is None:  # lỗi bất ngờ (không qua Phòng Duyệt)
+        key = "crash:" + (job["log"].strip().splitlines() or [""])[-2][:80]
+        n = tries[key] = tries.get(key, 0) + 1
+        if n > 3:
+            return None
+        return 120 * n, f"lỗi bất ngờ, chạy lại sau {2 * n} phút (lần {n}/3)", None
+    item, kind, text = b.get("item", ""), b.get("kind"), " ".join(b.get("issues") or []) + " " + (b.get("action") or "")
+    low = text.lower()
+    n = tries[item] = tries.get(item, 0) + 1
+    if kind == "pause" or item in ("setup:preflight", "setup:elevenlabs", "setup:voice", "setup:gflow"):
+        return None
+    if kind == "review":
+        if autopilot["approved"] >= AUTO_APPROVE_MAX or n > 1:
+            return None
+        autopilot["approved"] += 1
+
+        def accept():
+            look = os.path.join(rdir, "needs_look.json")
+            data = readJson(look, []) or []
+            data = [x for x in data if x.get("item") != item] + [dict(item=item, title=b.get("title"), issues=(b.get("issues") or [])[:6],
+                                                                     auto=True, time=time.strftime("%Y-%m-%d %H:%M"))]
+            json.dump(data, open(look, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            approve(base)
+        return 5, f"nhận bản hiện tại của “{b.get('title')}” (ghi vào danh sách xem lại), chạy tiếp", accept
+    if kind in ("credit", "login"):
+        import flow
+        cfg = loadConfig()
+        cur = cfg.get("FLOW_PROFILE") or ""
+        others = [p for p in flow.profiles() if p != cur and p not in autopilot.setdefault("spent", set())]
+        autopilot["spent"].add(cur)
+        if others:
+            def switch(p=others[0]):
+                c = loadConfig()
+                c["FLOW_PROFILE"] = p
+                json.dump(c, open(configPath, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+                os.remove(os.path.join(rdir, "blocked.json"))
+            return 5, f"hồ sơ Flow “{cur}” {'hết credit/lượt' if kind == 'credit' else 'hết phiên'}, đổi sang “{others[0]}”", switch
+        if kind == "credit" and n <= 8:
+            autopilot["spent"].clear()
+            return 3 * 3600, "mọi hồ sơ Flow đều hết lượt, chờ 3 giờ rồi thử lại", lambda: os.remove(os.path.join(rdir, "blocked.json"))
+        return None
+    temp = any(w in low for w in ("không gọi được ai", "mạng", "quá tải", "timed out", "timeout", "429", "503", "502", "500",
+                                   "lỗi chưa lường trước", "lỗi gflow", "gflow lỗi", "thử lại"))
+    if kind == "setup" and temp and n <= 6:
+        wait = min(3600, 300 * n)
+        return wait, f"lỗi tạm thời ở “{b.get('title')}”, thử lại sau {wait // 60} phút (lần {n}/6)", lambda: os.remove(os.path.join(rdir, "blocked.json"))
+    return None
+
+
+def autoLoop():
+    """Chạy nền suốt lúc app mở: lượt Chạy hết dừng giữa chừng thì tự xử lý rồi chạy lại (bật/tắt bằng AUTO_FIX trong Cài đặt)."""
+    import film
+    while True:
+        time.sleep(15)
+        try:
+            if job["running"] or job["ok"] is not False or not autopilot["args"] or "Chạy hết" not in job["title"]:
+                continue
+            if (loadConfig().get("AUTO_FIX") or "on").strip().lower() == "off":
+                continue
+            if autopilot["until"] is None:
+                d = autoDecide()
+                if d is None:
+                    autoLog("việc này cần bạn làm (xem thẻ “DỪNG” trong app), đã dừng tự xử lý.")
+                    autopilot["args"] = None
+                    continue
+                wait, msg, act = d
+                autoLog(msg)
+                autopilot["until"], autopilot["act"] = time.time() + wait, act
+            if time.time() < autopilot["until"]:
+                continue
+            act, autopilot["until"] = autopilot.get("act"), None
+            if act:
+                act()
+            log = job["log"]
+            args = autopilot["args"]
+            runJob(f"Chạy hết · {args['api']}", lambda: film.cmdAuto(ns(**args)), film=os.path.basename(autopilot["base"]))
+            job["log"] = log[-20000:] + "\n🤖 Chạy lại…\n" + job["log"]
+        except Exception:
+            job["log"] += "\n🤖 Tự xử lý gặp lỗi: " + traceback.format_exc()[-400:]
+            autopilot["args"] = None
 
 
 def approve(base):
@@ -628,6 +745,7 @@ def main():
         server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     if not a.no_browser:
         threading.Timer(1, lambda: openAppWindow(url)).start()
+    threading.Thread(target=autoLoop, daemon=True).start()
     server.serve_forever()
 
 

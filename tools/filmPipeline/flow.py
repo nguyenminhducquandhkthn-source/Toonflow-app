@@ -96,6 +96,15 @@ def hasProfile():
     return "no profiles" not in ((r.stdout or "") + (r.stderr or "")).lower()
 
 
+def profiles():
+    """Tên các hồ sơ Flow đã đăng nhập trên máy."""
+    try:
+        r = run(["auth", "list", "--output", "id"], timeout=120)
+        return [l.strip() for l in (r.stdout or "").splitlines() if re.fullmatch(r"[\w-]+", l.strip())]
+    except Exception:
+        return []
+
+
 def login(profile):
     """Mở Chrome để bạn đăng nhập tài khoản Google có Flow (bạn tự nhập mật khẩu)."""
     args = ["auth", "login", "--browser", "chrome"] + (["--profile", profile] if profile else [])
