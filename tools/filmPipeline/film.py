@@ -235,7 +235,27 @@ def cmdAiResearch(a):
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     r = core.importResearch(xlsxOf(a.folder), data)
     print(f"Đã nạp {r['keywords']} từ khóa, {r['titles']} tiêu đề. Chủ đề chọn: {r['topic']}")
+    fillChannelConfig(data)
     return r
+
+
+def fillChannelConfig(data):
+    """Ô “Từ khóa hạt giống” trống: điền bằng từ khóa vidIQ vừa tìm được (5 từ điểm cao nhất), để lần sau nghiên cứu tiếp từ đó.
+    Ô chỉ cập nhật khi đang trống; bạn sửa tay thì app giữ nguyên."""
+    path = os.path.join(core.here, "config.json")
+    try:
+        cfg = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        return
+    kws = sorted((k for k in data.get("keywords") or [] if k.get("keyword")), key=lambda k: -(k.get("overall") or 0))
+    changed = False
+    if not (cfg.get("VIDIQ_SEED_KEYWORDS") or "").strip() and kws:
+        cfg["VIDIQ_SEED_KEYWORDS"] = ", ".join(dict.fromkeys(k["keyword"] for k in kws[:5]))
+        changed = True
+    if changed:
+        json.dump(cfg, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        os.environ["VIDIQ_SEED_KEYWORDS"] = cfg["VIDIQ_SEED_KEYWORDS"]
+        print("Đã tự điền ô Từ khóa hạt giống bằng kết quả vidIQ:", cfg["VIDIQ_SEED_KEYWORDS"])
 
 
 def cmdResearch(a):

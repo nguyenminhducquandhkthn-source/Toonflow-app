@@ -64,7 +64,7 @@ toolSchema = [
         {"key": "VIDIQ_API_KEY", "label": "Khóa API vidIQ (Account Settings → MCP → API Keys, đăng nhập đúng tài khoản đã gắn kênh)", "secret": True},
         {"key": "VIDIQ_ACCOUNT", "label": "Tài khoản vidIQ (email)"},
         {"key": "VIDIQ_CREDITS_PER_RUN", "label": "Credit tối đa mỗi lần nghiên cứu", "ph": "30"},
-        {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống, cách nhau dấu phẩy", "ph": "biblical epic full movie, phim kinh thánh"},
+        {"key": "VIDIQ_SEED_KEYWORDS", "label": "Từ khóa hạt giống (để trống: vidIQ tự tìm từ kênh và đối thủ rồi tự điền)", "ph": "để trống để vidIQ tự điền"},
         {"key": "VIDIQ_COMPETITORS", "label": "Kênh đối thủ theo dõi, cách nhau dấu phẩy", "ph": "@kenh1, @kenh2"}]},
     {"id": "flow", "name": "Google Flow (Phòng Quay phim AI)", "link": "https://labs.google/fx/tools/flow", "fields": [
         {"key": "VIDEO_ENGINE", "label": "Tạo clip bằng: flow = Google Flow (tài khoản của bạn) · omni = Gemini Omni Flash qua API (tính USD) · manual = tự làm", "ph": "flow"},
