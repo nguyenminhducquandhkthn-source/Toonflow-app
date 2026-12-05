@@ -399,6 +399,7 @@ def runTeam(a, B):
     B.start()
     llm.onUsage = agents.usageHook(B)
     G = review.Gate(base, B, a.api)
+    flow.useProject(out, os.path.basename(os.path.normpath(base)))
     G.clearBlock()
     ns = lambda **kw: argparse.Namespace(folder=a.folder, api=a.api, **kw)
     loadF = lambda: core.loadFilm(xlsx)

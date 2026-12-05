@@ -120,6 +120,51 @@ class Pool:
 
 
 _pool = None
+_proj = {"dir": None, "name": None}
+_projLock = threading.Lock()
+
+
+def useProject(outDir, name):
+    """Cả phim vào MỘT dự án Flow cho mỗi tài khoản (Flow mặc định tạo dự án mới cho mỗi lần vẽ/quay).
+    Mã dự án lưu ở output/flow_projects.json theo hồ sơ; tắt bằng FLOW_ONE_PROJECT=off."""
+    _proj.update(dir=outDir, name=name)
+
+
+def projectArgs():
+    if not _proj["dir"] or env("FLOW_ONE_PROJECT", "on").lower() == "off":
+        return []
+    prof = getattr(_tl, "profile", None) or env("FLOW_PROFILE") or "default"
+    path = os.path.join(_proj["dir"], "flow_projects.json")
+    with _projLock:
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            data = {}
+        pid = data.get(prof)
+        if not pid:
+            try:
+                r = run(["project", "create", "--name", ("RocesFilm · " + (_proj["name"] or "phim"))[:80], "--json"] + profileArgs(), timeout=600)
+                pid = json.loads(r.stdout[r.stdout.find("{"):]).get("project_id") if r.returncode == 0 else None
+            except Exception:
+                pid = None
+            if not pid:
+                print(f"   (chưa tạo được dự án Flow chung cho hồ sơ {prof}; lần này Flow tự tạo dự án riêng)", flush=True)
+                return []
+            data[prof] = pid
+            json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            print(f"   Dự án Flow chung “{_proj['name']}” cho hồ sơ {prof}: {pid}", flush=True)
+    return ["--project", pid]
+
+
+def forgetProject(pid):
+    """Dự án đã bị xóa/không còn: bỏ mã đã lưu để lần sau tạo lại."""
+    path = os.path.join(_proj["dir"] or "", "flow_projects.json")
+    with _projLock:
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+            json.dump({k: v for k, v in data.items() if v != pid}, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        except Exception:
+            pass
 
 
 def pool():
@@ -248,8 +293,8 @@ def gen(args, dst, what, timeout=1800):
     """Chạy gflow với tự xử lý lỗi: mạng/hết giờ → thử lại; giới hạn tốc độ → chờ rồi thử lại, vẫn bị thì coi như hết lượt;
     bị chặn nội dung → làm mềm prompt thử lại; tệp tải lên bị từ chối → đổi sang PNG chuẩn thử lại."""
     args = list(args)
-    softened = converted = False
-    for i in range(5):
+    softened = converted = reproj = False
+    for i in range(6):
         r = run(args, timeout=timeout)
         try:
             return failed(r, dst, what)
@@ -274,6 +319,13 @@ def gen(args, dst, what, timeout=1800):
             if c == 5:
                 raise FlowBlocked("Flow chặn nội dung shot này kể cả khi đã làm mềm prompt. Sửa action/env của shot cho nhẹ hơn, "
                                   "hoặc bấm “Cho qua” để bỏ shot này.")
+            if "--project" in args and not reproj and (c == 2 or ("project" in str(e).lower() and
+                                                                   any(w in str(e).lower() for w in ("not found", "missing", "deleted", "does not exist")))):
+                reproj = True  # dự án chung bị xóa hoặc không thuộc tài khoản này: tạo lại một lần
+                j = args.index("--project")
+                forgetProject(args[j + 1])
+                args = args[:j] + args[j + 2:] + projectArgs()
+                continue
             if c == 27 and not converted:
                 converted = True
                 args = [pngCopy(a) if j and args[j - 1] in ("--ref", "--initial-frame") else a for j, a in enumerate(args)]
@@ -320,7 +372,7 @@ def _generateFlow(clip, dst, refs, frame=None):
     else:
         args = ["video", "t2v", prompt]
     args += ["--model", model, "--duration", str(snapDuration(model, clip["seconds"])), "--aspect", env("FLOW_ASPECT", "16:9"),
-             "--out-file", dst, "--json"] + profileArgs()
+             "--out-file", dst, "--json"] + profileArgs() + projectArgs()
     if model.startswith("omni"):  # chỉ Omni có lựa chọn độ phân giải; Veo mà truyền vào thì gflow dừng (exit 11)
         args += ["--resolution", env("VIDEO_RESOLUTION", "720p")]
     gen(args, dst, "video")
@@ -335,7 +387,7 @@ def _generateImage(prompt, dst, refs=(), aspect="16:9"):
     Ảnh Flow không trừ credit mà tính theo lượt mỗi ngày."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     args = ["image", "i2i" if refs else "t2i", prompt + "\nNo text, no letters, no watermark.", "--model", env("FLOW_IMAGE_MODEL", "nano2"),
-            "--aspect", aspect, "--out-file", dst, "--json"] + profileArgs()
+            "--aspect", aspect, "--out-file", dst, "--json"] + profileArgs() + projectArgs()
     for r in list(refs)[:4]:
         args += ["--ref", r]
     gen(args, dst, "image", timeout=900)
