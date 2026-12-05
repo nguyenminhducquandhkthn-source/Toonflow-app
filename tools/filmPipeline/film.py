@@ -584,9 +584,27 @@ def cmdCleanShots(a):
     bak = xlsx[:-5] + time.strftime("_truocLamSach_%Y%m%d_%H%M%S.xlsx")
     shutil.copy2(xlsx, bak)
     print("Đã sao lưu:", bak)
-    order = {c["id"]: i for i, c in enumerate(core.loadFilm(xlsx)["chapters"])}
+    now = core.loadFilm(xlsx)
+    order = {c["id"]: i for i, c in enumerate(now["chapters"])}
+    # Nguồn giữ cảnh: Sheet hiện tại (+ bản sao lưu nếu chỉ định). Cảnh nào có trong Sheet mà file bóc shot không có
+    # thì được bổ sung vào file trước khi xóa trắng, nên không bao giờ mất cảnh.
+    sources = [core.loadFilm(a.src)] if getattr(a, "src", None) else []
+    sources.append(now)
     files = sorted(glob.glob(os.path.join(base, "aiOutput", "*_breakdown.json")),
                    key=lambda p: (order.get(os.path.basename(p).split("_")[0], 999), p))
+    have = {chapterOf(os.path.basename(p)) for p in files}
+    for ch in sorted({sc.get("chapter") for f in sources for sc in f["scenes"] if sc.get("chapter")} - have - {""}):
+        p = os.path.join(base, "aiOutput", f"{ch}_breakdown.json")
+        json.dump({"scenes": [], "shots": []}, open(p, "w", encoding="utf-8"))
+        files.append(p)
+
+    def fromSheet(film, ch):
+        scenes = [{k: sc.get(k) for k in core.sceneFields} for sc in film["scenes"]
+                  if sc.get("chapter") == ch or str(sc["id"]).startswith(ch + "-")]
+        ids = {f"{ch}-{sc['id']}" if not str(sc["id"]).startswith(ch + "-") else sc["id"] for sc in scenes}
+        shots = [{k: v for k, v in s.items() if k in core.shotFields} for s in film["shots"]
+                 if (s["scene"] if str(s["scene"]).startswith(ch + "-") else f"{ch}-{s['scene']}") in ids]
+        return core.normalizeBreakdown({"scenes": scenes, "shots": shots}, ch)
     core.clearShots(xlsx)  # nhập lại từ đầu: cảnh/shot của mỗi chương mang tiền tố chương, không còn đè nhau
     G = review.Gate(base, agents.Board(base), None)
     changed = []
@@ -594,6 +612,18 @@ def cmdCleanShots(a):
         raw = open(p, encoding="utf-8").read()
         ch = chapterOf(os.path.basename(p))
         data = core.normalizeBreakdown(json.loads(raw), ch)
+        for src in sources:  # bổ sung cảnh chỉ còn trong Sheet (file bóc shot bị ghi đè thiếu ở bản app cũ)
+            add = fromSheet(src, ch)
+            got = {sc["id"] for sc in data["scenes"]}
+            miss = [sc for sc in add["scenes"] if sc["id"] not in got]
+            if miss:
+                ids = {sc["id"] for sc in miss}
+                data["scenes"] += miss
+                data["shots"] += [x for x in add["shots"] if x["scene"] in ids]
+                print(f"   {ch}: lấy lại {len(miss)} cảnh từ Sheet{' sao lưu' if src is not now else ''}")
+        order2 = {sc["id"]: i for i, sc in enumerate(sorted(data["scenes"], key=lambda x: int((re.search(r"C(\d+)$", str(x["id"])) or [0, 0])[1])))}
+        data["scenes"].sort(key=lambda x: order2[x["id"]])
+        data["shots"].sort(key=lambda x: (order2.get(x["scene"], 10**6), float(x.get("start") or 0)))
         new = json.dumps(data, ensure_ascii=False, indent=2)
         if new != raw:  # ghi lại file đã chuẩn hóa (sao lưu bản cũ) để lần sửa sau không gộp ra hai bộ shot
             os.makedirs(os.path.join(base, "aiOutput", "_cu"), exist_ok=True)
@@ -662,7 +692,8 @@ def main():
     x = sp.add_parser("research"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdResearch)
     x = sp.add_parser("import"); x.add_argument("folder"); x.add_argument("json"); x.set_defaults(fn=cmdImport)
     x = sp.add_parser("check"); x.add_argument("folder"); x.set_defaults(fn=cmdCheck)
-    x = sp.add_parser("cleanshots"); x.add_argument("folder"); x.set_defaults(fn=cmdCleanShots)
+    x = sp.add_parser("cleanshots"); x.add_argument("folder"); x.add_argument("--from", dest="src", default=None,
+                                                  help="film.xlsx sao lưu để lấy lại cảnh mà file bóc shot không có"); x.set_defaults(fn=cmdCleanShots)
     x = sp.add_parser("build"); x.add_argument("folder"); x.add_argument("--out"); x.set_defaults(fn=cmdBuild)
     x = sp.add_parser("voice"); x.add_argument("folder"); x.set_defaults(fn=cmdVoice)
     x = sp.add_parser("video"); x.add_argument("folder"); x.add_argument("--mode", choices=["ch1", "all"], default=None)
