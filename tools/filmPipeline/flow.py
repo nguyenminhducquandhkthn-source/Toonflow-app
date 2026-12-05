@@ -289,13 +289,25 @@ SOFTEN = (" Depict it in a restrained, non-graphic, cinematic way: no blood, no 
           "through reactions, shadows and sound; all people fully clothed; historical drama tone.")
 
 
+_plocks = {}
+
+
+def profLock(args):
+    """Khóa theo hồ sơ Flow: cùng một hồ sơ không bao giờ chạy hai lệnh gflow cùng lúc (hai thao tác trên một trình duyệt giẫm chân nhau)."""
+    name = args[args.index("--profile") + 1] if "--profile" in args else ""
+    with _projLock:
+        return _plocks.setdefault(name, threading.Lock())
+
+
 def gen(args, dst, what, timeout=1800):
     """Chạy gflow với tự xử lý lỗi: mạng/hết giờ → thử lại; giới hạn tốc độ → chờ rồi thử lại, vẫn bị thì coi như hết lượt;
     bị chặn nội dung → làm mềm prompt thử lại; tệp tải lên bị từ chối → đổi sang PNG chuẩn thử lại."""
     args = list(args)
     softened = converted = reproj = False
-    for i in range(6):
-        r = run(args, timeout=timeout)
+    stuck = 0  # số lần gflow kẹt khi thao tác bảng cài đặt Flow (exit 1, TimeoutError)
+    for i in range(8):
+        with profLock(args):
+            r = run(args, timeout=timeout)
         try:
             return failed(r, dst, what)
         except GflowError as e:
@@ -303,6 +315,24 @@ def gen(args, dst, what, timeout=1800):
             if c in RETRY_CODES and i < 3:
                 print(f"   (Flow lỗi tạm thời mã {c}, thử lại)", flush=True)
                 time.sleep(20 * (i + 1))
+                continue
+            low = str(e).lower()
+            if c == 1 and stuck < 3 and ("timeout" in low or "select_image_model" in low or "settings" in low or "error_unhandled" in low):
+                # gflow kẹt khi chọn model trong bảng cài đặt Flow: thử lại sau 30s; vẫn kẹt thì bớt ảnh tham chiếu còn 1;
+                # cuối cùng bỏ dự án chung (để Flow tự tạo dự án riêng như trước)
+                stuck += 1
+                refs = [j for j, a in enumerate(args) if a == "--ref"]
+                if stuck == 2 and len(refs) > 1:
+                    for j in reversed(refs[1:]):
+                        del args[j:j + 2]
+                    print("   (Flow kẹt khi chọn model ảnh, thử lại với 1 ảnh tham chiếu)", flush=True)
+                elif stuck == 3 and "--project" in args:
+                    j = args.index("--project")
+                    del args[j:j + 2]
+                    print("   (Flow vẫn kẹt, thử lại ngoài dự án chung)", flush=True)
+                else:
+                    print("   (Flow kẹt khi chọn model ảnh, chờ 30s rồi thử lại)", flush=True)
+                time.sleep(30)
                 continue
             if c == 4:  # giới hạn tốc độ hoặc hết lượt trong ngày
                 if i < 2:
