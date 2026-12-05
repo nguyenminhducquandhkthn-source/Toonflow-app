@@ -147,9 +147,8 @@ def projectArgs():
                 pid = json.loads(r.stdout[r.stdout.find("{"):]).get("project_id") if r.returncode == 0 else None
             except Exception:
                 pid = None
-            if not pid:
-                print(f"   (chưa tạo được dự án Flow chung cho hồ sơ {prof}; lần này Flow tự tạo dự án riêng)", flush=True)
-                return []
+            if not pid:  # không vẽ ra ngoài dự án chung: báo lỗi tạm thời để thử lại sau
+                raise ConnectionError(f"chưa tạo được dự án Flow chung cho hồ sơ {prof}, sẽ thử lại")
             data[prof] = pid
             json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
             print(f"   Dự án Flow chung “{_proj['name']}” cho hồ sơ {prof}: {pid}", flush=True)
@@ -290,7 +289,24 @@ SOFTEN = (" Depict it in a restrained, non-graphic, cinematic way: no blood, no 
 
 
 _plocks = {}
-_learn = {"oneRef": False, "noProject": False, "since": 0}  # đã thấy Flow chỉ chạy khi 1 ảnh tham chiếu / ngoài dự án chung: các lệnh sau làm vậy luôn
+_learn = {"oneRef": False, "noRefs": False, "since": 0}  # đã thấy Flow chỉ chạy khi 1 / 0 ảnh tham chiếu: các lệnh sau làm vậy luôn
+
+
+def dropRefs(args):
+    """i2i → t2i trong cùng dự án chung (bỏ hết ảnh tham chiếu; Phòng Duyệt vẫn so với ảnh tham chiếu khi chấm)."""
+    out = []
+    skip = False
+    for j, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if a == "--ref":
+            skip = True
+            continue
+        out.append(a)
+    if out[:2] == ["image", "i2i"]:
+        out[1] = "t2i"
+    return out
 
 
 def profLock(args):
@@ -307,18 +323,17 @@ def gen(args, dst, what, timeout=1800):
     softened = converted = reproj = False
     stuck = 0  # số lần gflow kẹt khi thao tác bảng cài đặt Flow (exit 1, TimeoutError)
     with _projLock:
-        if _learn["oneRef"] or _learn["noProject"]:
+        if _learn["oneRef"] or _learn["noRefs"]:
             _learn["since"] += 1
-            if _learn["since"] > 25:  # cứ ~25 ảnh thử lại cách đầy đủ (nhiều ảnh tham chiếu, trong dự án chung): Flow có thể đã hết kẹt
-                _learn.update(oneRef=False, noProject=False, since=0)
-                print("   (thử lại cách vẽ đầy đủ: nhiều ảnh tham chiếu, trong dự án chung)", flush=True)
-    if _learn["oneRef"]:
+            if _learn["since"] > 25:  # cứ ~25 ảnh thử lại cách đầy đủ (nhiều ảnh tham chiếu): Flow có thể đã hết kẹt
+                _learn.update(oneRef=False, noRefs=False, since=0)
+                print("   (thử lại cách vẽ đầy đủ với nhiều ảnh tham chiếu)", flush=True)
+    if _learn["noRefs"] and args[:2] == ["image", "i2i"]:
+        args = dropRefs(args)
+    elif _learn["oneRef"]:
         refs = [j for j, a in enumerate(args) if a == "--ref"]
         for j in reversed(refs[1:]):
             del args[j:j + 2]
-    if _learn["noProject"] and "--project" in args:
-        j = args.index("--project")
-        del args[j:j + 2]
     for i in range(8):
         with profLock(args):
             r = run(args, timeout=timeout)
@@ -327,8 +342,9 @@ def gen(args, dst, what, timeout=1800):
             if stuck >= 2 and "--ref" in args:
                 _learn["oneRef"] = True
                 print("   (Flow chỉ vẽ được với 1 ảnh tham chiếu: các ảnh sau dùng 1 ảnh tham chiếu luôn)", flush=True)
-            if stuck >= 3:
-                _learn["noProject"] = True
+            elif stuck >= 3 and args[:2] == ["image", "t2i"]:
+                _learn["noRefs"] = True
+                print("   (Flow chỉ vẽ được khi không kèm ảnh tham chiếu: các ảnh sau vẽ thẳng trong dự án chung)", flush=True)
             return res
         except GflowError as e:
             c = e.code
@@ -337,22 +353,21 @@ def gen(args, dst, what, timeout=1800):
                 time.sleep(20 * (i + 1))
                 continue
             low = str(e).lower()
-            if c == 1 and stuck < 3 and ("timeout" in low or "select_image_model" in low or "settings" in low or "error_unhandled" in low):
-                # gflow kẹt khi chọn model trong bảng cài đặt Flow: thử lại sau 30s; vẫn kẹt thì bớt ảnh tham chiếu còn 1;
-                # cuối cùng bỏ dự án chung (để Flow tự tạo dự án riêng như trước)
+            if c == 1 and stuck < 4 and ("timeout" in low or "select_image_model" in low or "settings" in low or "error_unhandled" in low):
+                # gflow kẹt khi chọn model trong bảng cài đặt Flow. Luôn giữ dự án chung (người dùng muốn mọi ảnh trong 1 dự án):
+                # chờ 30s thử lại → 1 ảnh tham chiếu → không ảnh tham chiếu (t2i) → chờ 2 phút thử lại lần cuối
                 stuck += 1
                 refs = [j for j, a in enumerate(args) if a == "--ref"]
                 if stuck == 2 and len(refs) > 1:
                     for j in reversed(refs[1:]):
                         del args[j:j + 2]
                     print("   (Flow kẹt khi chọn model ảnh, thử lại với 1 ảnh tham chiếu)", flush=True)
-                elif stuck == 3 and "--project" in args:
-                    j = args.index("--project")
-                    del args[j:j + 2]
-                    print("   (Flow vẫn kẹt, thử lại ngoài dự án chung)", flush=True)
+                elif stuck >= 2 and args[:2] == ["image", "i2i"]:
+                    args = dropRefs(args)
+                    print("   (Flow vẫn kẹt, vẽ không kèm ảnh tham chiếu, vẫn trong dự án chung)", flush=True)
                 else:
-                    print("   (Flow kẹt khi chọn model ảnh, chờ 30s rồi thử lại)", flush=True)
-                time.sleep(30)
+                    print("   (Flow kẹt khi chọn model ảnh, chờ rồi thử lại)", flush=True)
+                time.sleep(30 if stuck < 4 else 120)
                 continue
             if c == 4:  # giới hạn tốc độ hoặc hết lượt trong ngày
                 if i < 2:
