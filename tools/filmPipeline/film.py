@@ -341,8 +341,8 @@ def preflight():
         probs.append(el)
     handle = e("YOUTUBE_HANDLE").lstrip("@").lower()
     comps = [c.strip().lstrip("@").lower() for c in re.split(r"[,\n]", e("VIDIQ_COMPETITORS")) if c.strip()]
-    if handle and handle in comps:
-        probs.append(f"Ô “Kênh đối thủ” đang có chính kênh của bạn (@{handle}); thay bằng 2–3 kênh đối thủ thật (⚙ Cài đặt › vidIQ).")
+    if handle and handle in comps:  # chỉ nhắc, không chặn: bước nghiên cứu đã xong thì ô này không ảnh hưởng phim đang làm
+        print(f"CHÚ Ý: Ô “Kênh đối thủ” đang có chính kênh của bạn (@{handle}); thay bằng 2–3 kênh đối thủ thật (⚙ Cài đặt › vidIQ).")
     return probs
 
 
