@@ -176,13 +176,14 @@ def cmdAi(a):
     if a.stage == "breakdown" and fb and os.path.exists(out):
         # chỉ bóc lại vài cảnh: gộp vào file cũ, giữ các cảnh khác
         try:
-            old = json.load(open(out, encoding="utf-8"))
+            old = core.normalizeBreakdown(json.load(open(out, encoding="utf-8")), ch)  # file cũ có thể còn mã không tiền tố
             new = {s.get("id") for s in data.get("scenes", [])} | {s.get("scene") for s in data.get("shots", [])}
             data = {"scenes": [x for x in old.get("scenes", []) if x.get("id") not in new] + data.get("scenes", []),
                     "shots": [x for x in old.get("shots", []) if x.get("scene") not in new] + data.get("shots", []),
                     "missingAssets": list(dict.fromkeys((old.get("missingAssets") or []) + (data.get("missingAssets") or [])))}
-        except Exception:
-            pass
+            data = core.normalizeBreakdown(data, ch)
+        except Exception as e:
+            print("   (không gộp được với bản bóc cũ:", str(e)[:200], ")")
     json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print(f"Đã lưu {out}")
     doImport(a.folder, data)
@@ -587,13 +588,23 @@ def cmdCleanShots(a):
     files = sorted(glob.glob(os.path.join(base, "aiOutput", "*_breakdown.json")),
                    key=lambda p: (order.get(os.path.basename(p).split("_")[0], 999), p))
     core.clearShots(xlsx)  # nhập lại từ đầu: cảnh/shot của mỗi chương mang tiền tố chương, không còn đè nhau
+    G = review.Gate(base, agents.Board(base), None)
+    changed = []
     for p in files:
-        data = core.scopeIds(json.load(open(p, encoding="utf-8")), chapterOf(os.path.basename(p)))
+        raw = open(p, encoding="utf-8").read()
+        ch = chapterOf(os.path.basename(p))
+        data = core.normalizeBreakdown(json.loads(raw), ch)
+        new = json.dumps(data, ensure_ascii=False, indent=2)
+        if new != raw:  # ghi lại file đã chuẩn hóa (sao lưu bản cũ) để lần sửa sau không gộp ra hai bộ shot
+            os.makedirs(os.path.join(base, "aiOutput", "_cu"), exist_ok=True)
+            shutil.copy2(p, os.path.join(base, "aiOutput", "_cu", os.path.basename(p)[:-5] + time.strftime("_truocLamSach_%Y%m%d_%H%M%S.json")))
+            open(p, "w", encoding="utf-8").write(new)
+            changed.append(os.path.splitext(os.path.basename(p))[0].replace("_breakdown", ""))
         counts = core.importAiJson(xlsx, data)
         print("Nhập lại", os.path.basename(p), counts)
-    G = review.Gate(base, agents.Board(base), None)
-    G.forget("shots")
-    print("Đã xóa kết quả chấm micro-shot cũ; bấm ▶ Chạy hết để Phòng Duyệt chấm lại.")
+    for stem in changed:  # chỉ chấm lại chương có dữ liệu thay đổi, chương khác giữ kết quả ĐẠT
+        G.forget(f"shots:{stem}")
+    print("Chương đã chuẩn hóa và sẽ được chấm lại:", ", ".join(changed) or "không có")
     return cmdCheck(a)
 
 

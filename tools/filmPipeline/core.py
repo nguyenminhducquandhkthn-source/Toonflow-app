@@ -136,6 +136,23 @@ def scopeIds(data, chapter):
     return data
 
 
+def normalizeBreakdown(data, chapter):
+    """Chuẩn hóa một file bóc shot: gắn tiền tố chương; nếu cùng một cảnh có cả bản cũ không tiền tố (C151) lẫn bản mới
+    có tiền tố (CH10-C151) thì bỏ bản cũ; cảnh/shot trùng mã thì giữ bản xuất hiện sau (mới hơn)."""
+    if not chapter:
+        return data
+    pre = chapter + "-"
+    fresh = {s.get("id") for s in data.get("scenes") or [] if str(s.get("id") or "").startswith(pre)} | \
+            {s.get("scene") for s in data.get("shots") or [] if str(s.get("scene") or "").startswith(pre)}
+    data["scenes"] = [s for s in data.get("scenes") or [] if str(s.get("id") or "").startswith(pre) or pre + str(s.get("id")) not in fresh]
+    data["shots"] = [s for s in data.get("shots") or [] if str(s.get("scene") or "").startswith(pre) or pre + str(s.get("scene")) not in fresh]
+    scopeIds(data, chapter)
+    last = lambda items, key: list({x.get(key): x for x in items}.values())
+    data["scenes"] = last(data["scenes"], "id")
+    data["shots"] = last(data["shots"], "id")
+    return data
+
+
 def clearShots(xlsxPath):
     """Xóa trắng dữ liệu tab CANH và SHOT_LIST (giữ công thức, định dạng) trước khi nhập lại toàn bộ."""
     wb = load_workbook(xlsxPath)
@@ -376,6 +393,10 @@ def checkRules(film, lib):
     sceneIds = {s["id"] for s in film["scenes"]}
     byScene = defaultdict(list)
     seenIds = set()
+    for sc in film["scenes"]:
+        ch = sc.get("chapter") or ""
+        if ch and not str(sc["id"]).startswith(ch + "-") and f"{ch}-{sc['id']}" in sceneIds:
+            errors.append(f"{ch}-{sc['id']}: cảnh bị nhân đôi (còn bản cũ mã {sc['id']} không tiền tố chương). Chạy: film.py cleanshots")
     for s in film["shots"]:
         byScene[s["scene"]].append(s)
         if s["id"] in seenIds:
