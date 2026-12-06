@@ -100,6 +100,7 @@ toolSchema = [
         {"key": "IMAGE_VARIANTS", "label": "Mỗi lần vẽ ảnh làm mấy bản để chọn bản đẹp nhất rồi mới chấm (1–4; tốn lượt ảnh tương ứng)", "ph": "2"},
         {"key": "VIDEO_VARIANTS", "label": "Mỗi lần quay clip làm mấy bản để chọn bản tốt nhất rồi mới chấm (1–4; tốn credit gấp tương ứng)", "ph": "2"},
         {"key": "AUTO_RESTART", "label": "Có bản sửa mới thì app tự khởi động lại; mở app lên thì tự chạy tiếp phim đang dở (on/off)", "ph": "on"},
+        {"key": "KEEP_AWAKE", "label": "Giữ máy không tự ngủ khi đang chạy việc (on/off)", "ph": "on"},
         {"key": "VOICE_WORKERS", "label": "Số câu ElevenLabs đọc cùng lúc (tùy gói, thường 3–5)", "ph": "3"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},
@@ -265,6 +266,18 @@ def filmStatus(name):
 
 
 # ---------- chạy việc nền ----------
+def keepAwake(on):
+    """Windows: giữ máy không tự ngủ khi đang chạy việc (màn hình vẫn được tắt). Tắt bằng KEEP_AWAKE=off."""
+    if os.name != "nt" or str(loadConfig().get("KEEP_AWAKE", "on")).lower() in ("off", "0", "false", "no"):
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
+
 def runJob(title, fn, film=None):
     with jobLock:
         if job["running"]:
@@ -283,6 +296,7 @@ def runJob(title, fn, film=None):
 
     def work():
         ok = True
+        keepAwake(True)
         try:
             applyConfig(loadConfig())
             with contextlib.redirect_stdout(Tee()):
@@ -293,6 +307,7 @@ def runJob(title, fn, film=None):
         except Exception:
             ok = False
             job["log"] += "\n" + traceback.format_exc()
+        keepAwake(False)
         job.update(running=False, ok=ok)
         job["log"] += "\n✔ Xong.\n" if ok else "\n✘ Lỗi, xem log ở trên.\n"
         if ok and "Chạy hết" in title and os.path.exists(resumePath):
