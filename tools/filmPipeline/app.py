@@ -828,6 +828,15 @@ def replaceOldServer(url, port):
 
 
 def main():
+    for st in (sys.stdout, sys.stderr):  # Windows/pythonw: console cp1252 không in được tiếng Việt → app chết ngay khi mở
+        try:
+            st.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     global filmsDir
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
