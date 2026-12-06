@@ -317,6 +317,57 @@ def profLock(args):
 
 
 _lastSubmit = {}
+_dbRepaired = [0]
+
+
+def gflowDb():
+    """Sổ dữ liệu nội bộ của gflow (gflow.db): GFLOW_CLI_DB_PATH, hoặc GFLOW_CLI_HOME, hoặc thư mục mặc định của gflow-cli."""
+    if env("GFLOW_CLI_DB_PATH"):
+        return env("GFLOW_CLI_DB_PATH")
+    home = env("GFLOW_CLI_HOME")
+    if not home:
+        if os.name == "nt":
+            home = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ffroliva", "gflow-cli")
+        elif sys.platform == "darwin":
+            home = os.path.expanduser("~/Library/Application Support/gflow-cli")
+        else:
+            home = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "gflow-cli")
+    return os.path.join(home, "gflow.db")
+
+
+def dbBroken():
+    """Kiểm nhanh gflow.db (chỉ đọc). Lỗi "error_unhandled" của gflow không nói rõ nguyên nhân, nên tự soi sổ."""
+    import sqlite3
+    db = gflowDb()
+    if not os.path.exists(db):
+        return False
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        try:
+            return con.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+        finally:
+            con.close()
+    except sqlite3.DatabaseError as e:
+        return "locked" not in str(e).lower()
+
+
+def repairDb():
+    """gflow.db hỏng ("database disk image is malformed", thường do máy ngủ/tắt ngang): cất bản hỏng sang bên, gflow tự tạo sổ mới.
+    Trước đây lỗi này trông như "kẹt chọn model" nên đổi dự án hay chờ đều vô ích."""
+    db = gflowDb()
+    if not os.path.exists(db) or _dbRepaired[0] >= 3:
+        return False
+    with _projLock:
+        if not os.path.exists(db):
+            return True
+        dst = os.path.join(os.path.dirname(db), f"db_corrupt_{time.strftime('%Y%m%d_%H%M%S')}")
+        os.makedirs(dst, exist_ok=True)
+        for ext in ("", "-wal", "-shm"):
+            if os.path.exists(db + ext):
+                os.replace(db + ext, os.path.join(dst, os.path.basename(db) + ext))
+        _dbRepaired[0] += 1
+    print(f"   (Sổ dữ liệu gflow bị hỏng: đã cất sang {dst}, gflow tự tạo sổ mới rồi vẽ tiếp)", flush=True)
+    return True
 
 
 def pace(args):
@@ -372,6 +423,8 @@ def gen(args, dst, what, timeout=1800):
                 time.sleep(20 * (i + 1))
                 continue
             low = str(e).lower()
+            if ("malformed" in low or "databaseerror" in low or ("error_unhandled" in low and dbBroken())) and repairDb():
+                continue
             if c == 10 and i < 2:  # Flow (WAF) thấy gửi dồn dập: nghỉ hẳn rồi mới thử, thử liên tục chỉ làm nặng thêm
                 print("   (Flow chặn vì gửi quá dày, nghỉ 30 phút rồi thử lại, giữ nguyên dự án)", flush=True)
                 time.sleep(1800)
