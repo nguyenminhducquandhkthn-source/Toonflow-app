@@ -316,6 +316,23 @@ def profLock(args):
         return _plocks.setdefault(name, threading.Lock())
 
 
+_lastSubmit = {}
+
+
+def pace(args):
+    """Giãn nhịp gửi lệnh cho mỗi tài khoản Flow (FLOW_MIN_GAP giây, mặc định 45): gửi dồn dập (~14 ảnh/10 phút) là Flow hãm
+    hoặc chặn tài khoản. Gọi trong profLock nên mỗi hồ sơ tự đếm nhịp của mình."""
+    try:
+        gap = float(env("FLOW_MIN_GAP", "45") or 0)
+    except ValueError:
+        gap = 45
+    key = " ".join(a for k, a in enumerate(args) if k and args[k - 1] == "--profile") or getattr(_tl, "profile", None) or env("FLOW_PROFILE") or "default"
+    wait = _lastSubmit.get(key, 0) + gap - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    _lastSubmit[key] = time.time()
+
+
 def gen(args, dst, what, timeout=1800):
     """Chạy gflow với tự xử lý lỗi: mạng/hết giờ → thử lại; giới hạn tốc độ → chờ rồi thử lại, vẫn bị thì coi như hết lượt;
     bị chặn nội dung → làm mềm prompt thử lại; tệp tải lên bị từ chối → đổi sang PNG chuẩn thử lại."""
@@ -336,6 +353,7 @@ def gen(args, dst, what, timeout=1800):
             del args[j:j + 2]
     for i in range(8):
         with profLock(args):
+            pace(args)
             r = run(args, timeout=timeout)
         try:
             failed(r, dst, what)
@@ -354,7 +372,13 @@ def gen(args, dst, what, timeout=1800):
                 time.sleep(20 * (i + 1))
                 continue
             low = str(e).lower()
-            if c == 1 and stuck < 4 and ("timeout" in low or "select_image_model" in low or "settings" in low or "error_unhandled" in low):
+            if c == 10 and i < 2:  # Flow (WAF) thấy gửi dồn dập: nghỉ hẳn rồi mới thử, thử liên tục chỉ làm nặng thêm
+                print("   (Flow chặn vì gửi quá dày, nghỉ 30 phút rồi thử lại, giữ nguyên dự án)", flush=True)
+                time.sleep(1800)
+                continue
+            if c == 23 and stuck < 5:  # 0.114: giao diện Flow không mở được menu chọn model = kẹt như exit 1
+                c = 1
+            if c == 1 and stuck < 5 and ("timeout" in low or "select_image_model" in low or "settings" in low or "error_unhandled" in low):
                 # gflow kẹt khi chọn model trong bảng cài đặt Flow. Luôn giữ dự án chung (người dùng muốn mọi ảnh trong 1 dự án):
                 # chờ 30s thử lại → 1 ảnh tham chiếu → không ảnh tham chiếu (t2i) → chờ 2 phút thử lại lần cuối
                 stuck += 1
@@ -368,7 +392,8 @@ def gen(args, dst, what, timeout=1800):
                     print("   (Flow vẫn kẹt, vẽ không kèm ảnh tham chiếu, vẫn trong dự án chung)", flush=True)
                 else:
                     print("   (Flow kẹt khi chọn model ảnh, chờ rồi thử lại)", flush=True)
-                time.sleep(30 if stuck < 4 else 120)
+                # kẹt liên tục thường do Flow đang hãm tốc tài khoản: nghỉ dài dần, KHÔNG tạo dự án mới
+                time.sleep(30 if stuck < 3 else 300 if stuck == 3 else 900)
                 continue
             if c == 4:  # giới hạn tốc độ hoặc hết lượt trong ngày
                 if i < 2:
