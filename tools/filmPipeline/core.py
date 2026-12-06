@@ -1,10 +1,19 @@
 """Lõi pipeline: đọc thư viện + Sheet, ghép prompt, kiểm tra quy tắc, xuất file."""
-import csv, json, os, re, shutil
+import csv, functools, json, os, re, shutil, threading
 from collections import defaultdict
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 
 here = os.path.dirname(os.path.abspath(__file__))
+XLSX_LOCK = threading.RLock()  # chế độ dây chuyền: phòng chữ ghi film.xlsx trong lúc phòng hình đọc, nên đọc/ghi lần lượt
+
+
+def xlsxLocked(fn):
+    @functools.wraps(fn)
+    def wrap(*a, **kw):
+        with XLSX_LOCK:
+            return fn(*a, **kw)
+    return wrap
 libraryPath = os.path.join(here, "data", "cinemaLibrary.md")
 templatePath = os.path.join(here, "data", "pipelineTemplate.xlsx")
 oddCodes = {"AN-WORM", "AN-TOP", "AN-THROUGH", "AN-REFLECT", "MV-FPV", "MV-SNORRICAM", "DF-SPLIT"}
@@ -72,6 +81,7 @@ def readShotRows(ws):
     return rows
 
 
+@xlsxLocked
 def loadFilm(xlsxPath):
     wb = load_workbook(xlsxPath, data_only=False)
     style = dict(defaultStyle)
@@ -83,13 +93,17 @@ def loadFilm(xlsxPath):
         s["start"] = float(s["start"] or 0)
         s["end"] = float(s["end"] or 0)
         s["pause"] = float(s["pause"] or 0)
-    return dict(
-        style=style,
-        chapters=chapters,
-        assets={a["tag"]: a for a in readRows(wb["ASSET_BIBLE"], assetFields)},
-        scenes=readRows(wb["CANH"], sceneFields),
-        shots=shots,
-    )
+    assets = {a["tag"]: a for a in readRows(wb["ASSET_BIBLE"], assetFields)}
+    scenes = readRows(wb["CANH"], sceneFields)
+    for sc in scenes:
+        # AI đôi khi ghi 2 bối cảnh gộp ("A / B"): lấy tag đầu tiên có trong ASSET_BIBLE (mỗi cảnh một bối cảnh)
+        loc = sc.get("location") or ""
+        if loc and loc not in assets:
+            parts = [x.strip() for x in re.split(r"[/,;|+]| và | and ", loc) if x.strip()]
+            known = [x for x in parts if x in assets]
+            if known:
+                sc["location"] = known[0]
+    return dict(style=style, chapters=chapters, assets=assets, scenes=scenes, shots=shots)
 
 
 def newFilm(folder):
@@ -119,6 +133,52 @@ def newFilm(folder):
     return dst
 
 
+def scopeIds(data, chapter):
+    """Mỗi chương tự đánh số cảnh (C14…) nên mã có thể trùng giữa các chương: gắn tiền tố chương
+    (C14 → CH02-C14, C14-03 → CH02-C14-03) để chương này không bao giờ ghi đè cảnh/shot của chương khác."""
+    if not chapter:
+        return data
+    sc = lambda x: x if not x or str(x).startswith(chapter + "-") else f"{chapter}-{x}"
+    for s in data.get("scenes") or []:
+        s["id"], s["chapter"] = sc(s.get("id")), chapter
+    for s in data.get("shots") or []:
+        s["id"], s["scene"] = sc(s.get("id")), sc(s.get("scene"))
+    return data
+
+
+def normalizeBreakdown(data, chapter):
+    """Chuẩn hóa một file bóc shot: gắn tiền tố chương; nếu cùng một cảnh có cả bản cũ không tiền tố (C151) lẫn bản mới
+    có tiền tố (CH10-C151) thì bỏ bản cũ; cảnh/shot trùng mã thì giữ bản xuất hiện sau (mới hơn)."""
+    if not chapter:
+        return data
+    pre = chapter + "-"
+    fresh = {s.get("id") for s in data.get("scenes") or [] if str(s.get("id") or "").startswith(pre)} | \
+            {s.get("scene") for s in data.get("shots") or [] if str(s.get("scene") or "").startswith(pre)}
+    data["scenes"] = [s for s in data.get("scenes") or [] if str(s.get("id") or "").startswith(pre) or pre + str(s.get("id")) not in fresh]
+    data["shots"] = [s for s in data.get("shots") or [] if str(s.get("scene") or "").startswith(pre) or pre + str(s.get("scene")) not in fresh]
+    scopeIds(data, chapter)
+    last = lambda items, key: list({x.get(key): x for x in items}.values())
+    data["scenes"] = last(data["scenes"], "id")
+    data["shots"] = last(data["shots"], "id")
+    return data
+
+
+@xlsxLocked
+def clearShots(xlsxPath):
+    """Xóa trắng dữ liệu tab CANH và SHOT_LIST (giữ công thức, định dạng) trước khi nhập lại toàn bộ."""
+    wb = load_workbook(xlsxPath)
+    for r in range(2, wb["CANH"].max_row + 1):
+        for c in range(1, len(sceneFields) + 1):
+            wb["CANH"].cell(r, c).value = None
+    ws = wb["SHOT_LIST"]
+    for r in range(2, ws.max_row + 1):
+        for c in list(range(1, 24)) + [27, 29]:
+            if c != 5:
+                ws.cell(r, c).value = None
+    wb.save(xlsxPath)
+
+
+@xlsxLocked
 def importAiJson(xlsxPath, data):
     """Ghi assets / scenes / shots (JSON do Claude/Gemini trả về) vào Sheet.
     Cảnh nào có trong JSON thì shot cũ của cảnh đó bị thay; asset/cảnh trùng mã thì cập nhật."""
@@ -133,18 +193,38 @@ def importAiJson(xlsxPath, data):
             if r is None:
                 r, nextRow = nextRow, nextRow + 1
             for i, f in enumerate(fields):
-                if f in it:
-                    ws.cell(r, firstCol + i, it[f] if it[f] != "" else None)
+                if f and f in it:
+                    ws.cell(r, firstCol + i).value = it[f] if it[f] != "" else None  # gán .value: ws.cell(r, c, None) KHÔNG xóa ô cũ
         return len(items)
 
-    if data.get("assets"):
-        counts["assets"] = upsert(wb["ASSET_BIBLE"], assetFields, data["assets"], key="tag")
+    assets = data.get("assets") or [{k: c[k] for k in ("tag", "type", "name", "note") if k in c} for c in data.get("cast", [])]
+    if assets:
+        counts["assets"] = upsert(wb["ASSET_BIBLE"], assetFields, assets, key="tag")
     if data.get("chapters"):
-        fields = ["id", "part", "title", "summary", "startMin", "endMin"]
+        fields = ["id", "part", "title", "summary", "startMin", "endMin", None, "mood", "oddAngle"]
         counts["chapters"] = upsert(wb["DAN_Y"], fields, data["chapters"])
     if data.get("scenes"):
         counts["scenes"] = upsert(wb["CANH"], sceneFields, data["scenes"])
     if data.get("shots"):
+        # shot dài hơn giới hạn một clip: tự chia đôi (C130-08 → C130-08a, C130-08b), đổi cỡ cảnh phần sau nếu được
+        split = []
+        for s in data["shots"]:
+            try:
+                st, en = float(s.get("start") or 0), float(s.get("end") or 0)
+            except (TypeError, ValueError):
+                split.append(s)
+                continue
+            if en - st <= maxClip() or en <= st:
+                split.append(s)
+                continue
+            k = int(-(-(en - st) // maxClip()))
+            step = round((en - st) / k, 2)
+            for i in range(k):
+                part = dict(s, id=f"{s.get('id')}{'abcdefgh'[i]}", start=round(st + i * step, 2), end=round(en if i == k - 1 else st + (i + 1) * step, 2))
+                if i and s.get("line"):
+                    part["line"] = ""  # thoại để ở phần đầu, tránh đọc 2 lần
+                split.append(part)
+        data["shots"] = split
         ws = wb["SHOT_LIST"]
         newScenes = {s["scene"] for s in data["shots"]}
         keep = []
@@ -165,12 +245,85 @@ def importAiJson(xlsxPath, data):
                 if c == 5:
                     continue
                 v = vals[c - 1]
-                ws.cell(r, c, None if v == "" else v)
-            ws.cell(r, 27, vals[23])
-            ws.cell(r, 29, vals[24])
+                ws.cell(r, c).value = None if v == "" else v
+            ws.cell(r, 27).value = vals[23]
+            ws.cell(r, 29).value = vals[24]
         counts["shots"] = len(data["shots"])
     wb.save(xlsxPath)
     return counts
+
+
+@xlsxLocked
+def importResearch(xlsxPath, data):
+    """Kết quả nghiên cứu vidIQ → tab KEYWORD + research/brief.md cho bước lập dàn ý."""
+    wb = load_workbook(xlsxPath)
+    ws = wb["KEYWORD"]
+    for row in ws.iter_rows(min_row=2, max_col=8):
+        for c in row:
+            c.value = None
+    kws = sorted(data.get("keywords", []), key=lambda k: -(k.get("overall") or 0))
+    titles = data.get("titles", [])
+    topics = {t["id"]: t for t in data.get("topics", [])}
+    chosen = topics.get(data.get("chosen")) or next(iter(topics.values()), {})
+    for i in range(max(len(kws), len(titles))):
+        k = kws[i] if i < len(kws) else {}
+        t = titles[i] if i < len(titles) else {}
+        note = []
+        if k.get("growthPct") is not None:
+            note.append(f"tăng {k['growthPct']:+g}%")
+        if k.get("markets"):
+            note.append(k["markets"])
+        if k.get("keyword") in chosen.get("keywords", []):
+            note.append("dùng cho chủ đề đã chọn")
+        vals = [k.get("keyword"), k.get("monthlySearch"), k.get("competition"), k.get("overall"),
+                t.get("title"), f"điểm vidIQ {t['score']}" if t else None, "x" if i == 0 and t else None, "; ".join(note) or None]
+        for c, v in enumerate(vals, 1):
+            ws.cell(i + 2, c, v)
+    wb.save(xlsxPath)
+
+    folder = os.path.join(os.path.dirname(xlsxPath), "research")
+    os.makedirs(folder, exist_ok=True)
+    byId = {k: o for o in data.get("outliers", []) for k in (o.get("videoId"), o.get("url")) if k}
+    src = "tìm kiếm web" if data.get("source") == "web-search" else "vidIQ"  # vidiq / web-search
+    lines = [f"# Bản tóm tắt nghiên cứu {src} ({data.get('date', '')})", ""]
+    if data.get("idea"):
+        lines += ["## Ý TƯỞNG GỐC CỦA NGƯỜI DÙNG", data["idea"], ""]
+    lines += [
+             f"Ngôn ngữ kênh: {data.get('language', '')}. Ghi chú kênh: {data.get('channel', {}).get('notes', '')}", "",
+             "## CHỦ ĐỀ ĐÃ CHỌN", f"- {chosen.get('topic', '')} (điểm {chosen.get('score', '')}, mục tiêu {chosen.get('targetMinutes', 90)} phút)",
+             f"- Góc kể: {chosen.get('angle', '')}", f"- Vì sao: {chosen.get('why', '')}",
+             f"- Từ khóa: {', '.join(chosen.get('keywords', []))}", "", "## TIÊU ĐỀ ĐỀ XUẤT (dòng đầu là tiêu đề chọn)"]
+    lines += [f"- {t['title']} (điểm {t.get('score', '')})" for t in titles]
+    if data.get("competitors"):
+        lines += ["", "## ĐỐI THỦ ĐANG LÀM GÌ (video mới nhất)"]
+        lines += [f"- {c.get('handle', '')}: chủ đề {', '.join(c.get('recentTopics') or [])}; từ khóa {', '.join(c.get('recentKeywords') or [])}"
+                  + (f" ({c['note']})" if c.get("note") else "") for c in data["competitors"]]
+    lines += ["", "## VIDEO ĐỐI THỦ ĐANG NỔI (tránh kể giống hệt)"]
+    lines += [f"- {o['title']} · {o.get('channel', '')} · {o.get('views') or 0:,} view · {o.get('breakout') or '?'}x · {o.get('duration', '')}"
+              for o in [byId[v] for v in chosen.get("evidence", []) if v in byId] or data.get("outliers", [])[:5]]
+    lines += ["", "## CHỦ ĐỀ DỰ PHÒNG"] + [f"- {t['id']}: {t['topic']} (điểm {t.get('score', '')})" for t in topics.values() if t is not chosen]
+    brief = os.path.join(folder, "brief.md")
+    open(brief, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    return dict(keywords=len(kws), titles=len(titles), topic=chosen.get("topic", ""), brief=brief)
+
+
+def writeChapterOutlines(folder, data):
+    """Từ JSON dàn ý cả phim, tạo kichBan/dan_y_CHxx.md cho từng chương (đầu vào của bước viết kịch bản)."""
+    film = data.get("film", {})
+    cast = "\n".join(f"- `{c['tag']}`: {c.get('name', '')} – {c.get('note', '')}" for c in data.get("cast", []))
+    allCh = "\n".join(f"- {c['id']} ({c.get('part', '')}, phút {c.get('startMin')}–{c.get('endMin')}): {c.get('title', '')}" for c in data.get("chapters", []))
+    out = []
+    for c in data.get("chapters", []):
+        path = os.path.join(folder, "kichBan", f"dan_y_{c['id']}.md")
+        dur = (c.get("endMin") or 0) - (c.get("startMin") or 0)
+        txt = (f"# DÀN Ý {c['id']}: {c.get('title', '')}\n\nPhim: {film.get('title', '')}\nLogline: {film.get('logline', '')}\n"
+               f"Góc kể: {film.get('angle', '')}\n\n## Chương này\n- Phần: {c.get('part', '')}\n- Thời lượng: khoảng {dur:g} phút "
+               f"(phút {c.get('startMin')}–{c.get('endMin')})\n- Cảm xúc: {c.get('mood', '')}\n- Góc lạ bắt buộc: {c.get('oddAngle', '')}\n\n"
+               f"{c.get('summary', '')}\n\nKhoảnh khắc hình ảnh mạnh:\n" + "\n".join(f"- {m}" for m in c.get("keyMoments", []))
+               + f"\n\n## Nhân vật, bối cảnh (ANCHOR_TAG)\n{cast}\n\n## Mạch cả phim\n{allCh}\n")
+        open(path, "w", encoding="utf-8").write(txt)
+        out.append(path)
+    return out
 
 
 # ---------- ghép prompt ----------
@@ -240,13 +393,28 @@ def hhmmss(sec):
 
 
 # ---------- kiểm tra quy tắc ----------
+def maxClip():
+    try:
+        return float(os.environ.get("FLOW_CLIP_SECONDS") or 8)
+    except ValueError:
+        return 8.0
+
+
 def checkRules(film, lib):
     errors, warns = [], []
     tags = set(film["assets"])
     sceneIds = {s["id"] for s in film["scenes"]}
     byScene = defaultdict(list)
+    seenIds = set()
+    for sc in film["scenes"]:
+        ch = sc.get("chapter") or ""
+        if ch and not str(sc["id"]).startswith(ch + "-") and f"{ch}-{sc['id']}" in sceneIds:
+            errors.append(f"{ch}-{sc['id']}: cảnh bị nhân đôi (còn bản cũ mã {sc['id']} không tiền tố chương). Chạy: film.py cleanshots")
     for s in film["shots"]:
         byScene[s["scene"]].append(s)
+        if s["id"] in seenIds:
+            errors.append(f"{s['id']}: mã shot bị trùng trong SHOT_LIST")
+        seenIds.add(s["id"])
         if s["scene"] not in sceneIds:
             errors.append(f"{s['id']}: cảnh {s['scene']} chưa có trong tab CANH")
         for f in codeFields:
@@ -255,7 +423,9 @@ def checkRules(film, lib):
                 errors.append(f"{s['id']}: mã {f} '{v}' không có trong thư viện")
         for f in ("char1", "char2", "speaker"):
             v = s.get(f)
-            if v and v != "NARRATOR" and v not in tags:
+            if v and re.search(r"[\s,;/+]", str(v).strip()):
+                errors.append(f"{s['id']}: ô {f} chứa nhiều tag '{v}'. Mỗi ô chỉ MỘT tag nhân vật; bối cảnh đã nằm ở cột location của cảnh, đạo cụ tả trong action")
+            elif v and v != "NARRATOR" and v not in tags:
                 errors.append(f"{s['id']}: tag '{v}' chưa có trong ASSET_BIBLE")
         for f in ("size", "angle", "move"):
             if not s.get(f):
@@ -263,8 +433,8 @@ def checkRules(film, lib):
         d = s["end"] - s["start"]
         if d <= 0:
             errors.append(f"{s['id']}: thời lượng {d}s không hợp lệ")
-        elif d > 8:
-            errors.append(f"{s['id']}: dài {d:g}s > 8s (Veo tạo tối đa 8s/clip)")
+        elif d > maxClip():
+            errors.append(f"{s['id']}: dài {d:g}s > {maxClip():g}s (giới hạn mỗi clip Flow/Veo)")
         if s.get("audioType") == "THOẠI" and not s.get("speaker"):
             errors.append(f"{s['id']}: có thoại nhưng thiếu người nói")
     for sc in film["scenes"]:
@@ -272,13 +442,15 @@ def checkRules(film, lib):
         if not shots:
             warns.append(f"{sc['id']}: cảnh chưa có micro-shot")
             continue
-        if not film["assets"].get(sc.get("location"), {}).get("anchor"):
+        if sc.get("location") and sc["location"] not in tags:
+            errors.append(f"{sc['id']}: bối cảnh '{sc['location']}' chưa có trong ASSET_BIBLE (mỗi cảnh chỉ một tag bối cảnh)")
+        elif not film["assets"].get(sc.get("location"), {}).get("anchor"):
             warns.append(f"{sc['id']}: bối cảnh '{sc.get('location')}' chưa có anchor prompt")
         if len({s["size"] for s in shots}) < 3 and len(shots) >= 3:
             warns.append(f"{sc['id']}: chỉ có {len({s['size'] for s in shots})} cỡ cảnh (cần ≥ 3)")
         total = shots[-1]["end"] - shots[0]["start"]
-        if sc.get("mode") == "Gộp" and total > 8:
-            errors.append(f"{sc['id']}: cảnh Gộp dài {total:g}s > 8s, chuyển sang Tách hoặc cắt bớt")
+        if sc.get("mode") == "Gộp" and total > maxClip() and os.environ.get("SPLIT_SHOTS", "on").strip().lower() == "off":
+            errors.append(f"{sc['id']}: cảnh Gộp dài {total:g}s > {maxClip():g}s, chuyển sang Tách hoặc cắt bớt")
         for a, b in zip(shots, shots[1:]):
             if a["size"] == b["size"] and a["angle"] == b["angle"]:
                 warns.append(f"{a['id']} → {b['id']}: lặp cùng cỡ cảnh + góc máy")
@@ -300,6 +472,25 @@ def checkRules(film, lib):
 
 
 # ---------- xuất file ----------
+def voiceFromEnv(tag):
+    """voice_id dự phòng từ mục Công cụ của app: VOICE_NARRATOR và VOICE_MAP (mỗi dòng TAG=voice_id)."""
+    if tag == "NARRATOR" and os.environ.get("VOICE_NARRATOR"):
+        return os.environ["VOICE_NARRATOR"].strip()
+    for line in os.environ.get("VOICE_MAP", "").splitlines():
+        k, _, v = line.partition("=")
+        if k.strip() == tag:
+            return v.strip()
+    return ""
+
+
+def flowHeader():
+    e = lambda k: os.environ.get(k, "").strip()
+    bits = [f"Model: {e('FLOW_MODEL')}" if e("FLOW_MODEL") else "", f"Tỉ lệ: {e('FLOW_ASPECT')}" if e("FLOW_ASPECT") else "",
+            f"Tối đa {e('FLOW_CLIP_SECONDS')}s/clip" if e("FLOW_CLIP_SECONDS") else ""]
+    bits = [b for b in bits if b]
+    return f"Cài đặt Flow: {' · '.join(bits)}" if bits else ""
+
+@xlsxLocked
 def build(xlsxPath, outDir):
     lib = loadLibrary()
     film = loadFilm(xlsxPath)
@@ -333,20 +524,31 @@ def build(xlsxPath, outDir):
     for sid in order:
         sc = comp.sceneById.get(sid, {})
         shots = sorted(byScene[sid], key=lambda x: x["start"])
-        lines = [f"# {sid} · {sc.get('summary', '')} · {sc.get('mode', 'Tách')} · {len(shots)} shot", ""]
-        if sc.get("mode") == "Gộp":
+        lines = [f"# {sid} · {sc.get('summary', '')} · {sc.get('mode', 'Tách')} · {len(shots)} shot", flowHeader(), ""]
+        # SPLIT_SHOTS=on (mặc định): mỗi micro-shot một clip riêng có ảnh khung riêng, góc và cỡ cảnh riêng
+        if sc.get("mode") == "Gộp" and os.environ.get("SPLIT_SHOTS", "on").strip().lower() == "off":
             p = comp.combined(sid, shots)
             lines += ["## PROMPT VIDEO GỘP (dán 1 lần vào Flow, 8s)", p, "",
                       "## ẢNH KEYFRAME (frame đầu, dùng Frames to Video)", comp.image(shots[0]), ""]
-            flowAll.append((sid, p))
+            flowAll.append((sid, p, comp.image(shots[0])))
         else:
             for s in shots:
                 lines += [f"## {s['id']} ({s['end'] - s['start']:g}s)", "ẢNH:", comp.image(s), "", "VIDEO:", comp.video(s), ""]
-                flowAll.append((s["id"], comp.video(s)))
+                flowAll.append((s["id"], comp.video(s), comp.image(s)))
         open(os.path.join(outDir, "flow", f"{sid}.txt"), "w", encoding="utf-8").write("\n".join(lines))
 
+    clipList = []
+    for cid, prompt, image in flowAll:
+        sid = cid if cid in byScene else cid.rsplit("-", 1)[0]
+        sh = byScene[sid] if cid == sid else [x for x in byScene[sid] if x["id"] == cid]
+        tags = {x.get(k) for x in sh for k in ("char1", "char2")} | {comp.sceneById.get(sid, {}).get("location")}
+        clipList.append(dict(id=cid, scene=sid, chapter=comp.sceneById.get(sid, {}).get("chapter", ""),
+                             seconds=round(sum(x["end"] - x["start"] for x in sh), 2), prompt=prompt,
+                             image=re.sub(r"\s*--ar\s+\S+", "", image),
+                             shots=[x["id"] for x in sh], tags=sorted(t for t in tags if t and t in film["assets"])))
+    json.dump(clipList, open(os.path.join(outDir, "clips.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     with open(os.path.join(outDir, "video_prompts.txt"), "w", encoding="utf-8") as f:
-        f.write("\n\n".join(p for _, p in flowAll) + "\n")
+        f.write("\n\n".join(p for _, p, _ in flowAll) + "\n")
     with open(os.path.join(outDir, "image_prompts.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(r["image_prompt"] for r in records) + "\n")
 
@@ -376,7 +578,7 @@ def build(xlsxPath, outDir):
             if r["dialogue_or_vo"]:
                 n += 1
                 spk = r["speaker_id"] or "NARRATOR"
-                vid = film["assets"].get(spk, {}).get("voiceId", "") or film["style"].get(f"VOICE_{spk}", "")
+                vid = film["assets"].get(spk, {}).get("voiceId", "") or film["style"].get(f"VOICE_{spk}", "") or voiceFromEnv(spk)
                 w.writerow([n, r["shot_id"], r["film_time"], spk, vid, r["dialogue_or_vo"], r["pause_after_sec"],
                             f"{n:04d}_{r['shot_id']}_{spk}.mp3"])
 
