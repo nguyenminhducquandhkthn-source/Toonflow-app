@@ -1,10 +1,19 @@
 """Lõi pipeline: đọc thư viện + Sheet, ghép prompt, kiểm tra quy tắc, xuất file."""
-import csv, json, os, re, shutil
+import csv, functools, json, os, re, shutil, threading
 from collections import defaultdict
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 
 here = os.path.dirname(os.path.abspath(__file__))
+XLSX_LOCK = threading.RLock()  # chế độ dây chuyền: phòng chữ ghi film.xlsx trong lúc phòng hình đọc, nên đọc/ghi lần lượt
+
+
+def xlsxLocked(fn):
+    @functools.wraps(fn)
+    def wrap(*a, **kw):
+        with XLSX_LOCK:
+            return fn(*a, **kw)
+    return wrap
 libraryPath = os.path.join(here, "data", "cinemaLibrary.md")
 templatePath = os.path.join(here, "data", "pipelineTemplate.xlsx")
 oddCodes = {"AN-WORM", "AN-TOP", "AN-THROUGH", "AN-REFLECT", "MV-FPV", "MV-SNORRICAM", "DF-SPLIT"}
@@ -72,6 +81,7 @@ def readShotRows(ws):
     return rows
 
 
+@xlsxLocked
 def loadFilm(xlsxPath):
     wb = load_workbook(xlsxPath, data_only=False)
     style = dict(defaultStyle)
@@ -153,6 +163,7 @@ def normalizeBreakdown(data, chapter):
     return data
 
 
+@xlsxLocked
 def clearShots(xlsxPath):
     """Xóa trắng dữ liệu tab CANH và SHOT_LIST (giữ công thức, định dạng) trước khi nhập lại toàn bộ."""
     wb = load_workbook(xlsxPath)
@@ -167,6 +178,7 @@ def clearShots(xlsxPath):
     wb.save(xlsxPath)
 
 
+@xlsxLocked
 def importAiJson(xlsxPath, data):
     """Ghi assets / scenes / shots (JSON do Claude/Gemini trả về) vào Sheet.
     Cảnh nào có trong JSON thì shot cũ của cảnh đó bị thay; asset/cảnh trùng mã thì cập nhật."""
@@ -241,6 +253,7 @@ def importAiJson(xlsxPath, data):
     return counts
 
 
+@xlsxLocked
 def importResearch(xlsxPath, data):
     """Kết quả nghiên cứu vidIQ → tab KEYWORD + research/brief.md cho bước lập dàn ý."""
     wb = load_workbook(xlsxPath)
@@ -477,6 +490,7 @@ def flowHeader():
     bits = [b for b in bits if b]
     return f"Cài đặt Flow: {' · '.join(bits)}" if bits else ""
 
+@xlsxLocked
 def build(xlsxPath, outDir):
     lib = loadLibrary()
     film = loadFilm(xlsxPath)

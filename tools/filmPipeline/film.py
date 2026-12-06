@@ -17,7 +17,7 @@
   python film.py video  phim/TenPhim [--mode ch1|all]     tạo video từng clip bằng Gemini Omni Flash
   python film.py voice  phim/TenPhim                      (tùy chọn) đọc thoại bằng ElevenLabs API
 """
-import argparse, csv, datetime, glob, json, os, re, shutil, sys, time, urllib.error, urllib.request
+import argparse, csv, datetime, glob, json, os, re, shutil, sys, threading, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agents, art, capcut, core, flow, llm, publish, review, sound, video
 
@@ -446,7 +446,7 @@ def runTeam(a, B):
         G.forget(f"shots:{stem}")
         remade.add(stem)
 
-    for n, f in enumerate(outlines, 1):
+    def scriptStep(n, f):
         path = os.path.join(kb, f[6:])
         B.set("writer", done=n - 1, total=len(outlines))
         G.step("writer", "script", f"script:{f[6:-3]}", f"Kịch bản {f[6:-3]}",
@@ -454,13 +454,9 @@ def runTeam(a, B):
                exists=lambda path=path: os.path.exists(path),
                rules=lambda path=path: agents.qaScript(path, scriptPaths, loadF()),
                material=lambda path=path, f=f: f"### DÀN Ý CHƯƠNG\n{readText(os.path.join(kb, f), 15000)}\n\n### KỊCH BẢN\n{readText(path, 80000)}")
-    B.set("writer", status="xong", done=len(outlines), total=len(outlines))
-    files = sorted(f for f in os.listdir(kb) if f.endswith(".md") and not f.startswith(("_", "dan_y_")))
-    if not files:
-        sys.exit("Chưa có kịch bản trong kichBan/ (file bắt đầu bằng _ bị bỏ qua).")
 
-    # 3. Mỹ thuật
-    step(3, T, "Phòng Mỹ thuật: Asset Bible (nhân vật, bối cảnh, đạo cụ)")
+    listFiles = lambda: sorted(f for f in os.listdir(kb) if f.endswith(".md") and not f.startswith(("_", "dan_y_")))
+    files = listFiles()
 
     def makeArt(fb):
         if fb:
@@ -473,9 +469,18 @@ def runTeam(a, B):
                 cmdAi(ns(stage="assets", file=os.path.join(kb, f)))
         fillAnchors(a, base, kb)
     artDone = lambda: all(os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(f)[0]}_assets.json")) for f in files)
-    G.step("art", "assets", "assets", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ", make=makeArt, exists=artDone,
-           rules=lambda: agents.qaAssets(loadF()),
-           material=lambda: "\n".join(f"- {t} ({x.get('type')}): {x.get('anchor')}" for t, x in loadF()["assets"].items()))
+
+    def artGate():
+        nonlocal files
+        files = listFiles()
+        if not files:
+            sys.exit("Chưa có kịch bản trong kichBan/ (file bắt đầu bằng _ bị bỏ qua).")
+        step(3, T, "Phòng Mỹ thuật: Asset Bible (nhân vật, bối cảnh, đạo cụ)")
+        G.step("art", "assets", "assets", "Khóa ngoại hình nhân vật, bối cảnh, đạo cụ", make=makeArt, exists=artDone,
+               rules=lambda: agents.qaAssets(loadF()),
+               material=lambda: "\n".join(f"- {t} ({x.get('type')}): {x.get('anchor')}" for t, x in loadF()["assets"].items()))
+        B.set("art", status="xong", done=len(files), total=len(files))
+
     engine = os.environ.get("VIDEO_ENGINE", "flow") or "flow"
     useFlow = engine == "flow" and videoMode() not in ("off", "", "tat")
 
@@ -548,10 +553,8 @@ def runTeam(a, B):
         except FileNotFoundError as e:
             G.block(dept, "setup:gflow", "Cài công cụ điều khiển Flow", [str(e)], kind="setup", action=str(e))
 
-    B.set("art", status="xong", done=len(files), total=len(files))
 
     # 4. Đạo diễn hình ảnh: micro-shot từng chương, rồi xuất prompt
-    step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
     def fixUpstreamShots(stem, up):
         """Lỗi thuộc bước trước khi chấm micro-shot: [MỸ THUẬT] (thêm/đổi asset) → Mỹ thuật; còn lại (thoại, truyện) → Biên kịch."""
         artIss = [x for x in up if re.search(r"MỸ THUẬT|ASSET|asset|tag ", x)]
@@ -578,8 +581,8 @@ def runTeam(a, B):
         cmdAi(ns(stage="script", file=src, feedback=["CHỈ sửa đúng các chỗ sau, mọi câu khác giữ NGUYÊN VĂN: " + x for x in up]))
         B.set("writer", status="xong", task="")
 
-    for n, f in enumerate(files, 1):
-        B.set("dop", done=n - 1, total=len(files))
+    def shotsStep(n, f, total):
+        B.set("dop", done=n - 1, total=total)
         stem, path = os.path.splitext(f)[0], os.path.join(kb, f)
 
         def rules(path=path):
@@ -590,142 +593,219 @@ def runTeam(a, B):
                exists=lambda stem=stem: os.path.exists(os.path.join(base, "aiOutput", f"{stem}_breakdown.json")) and not a.redo,
                rules=rules, material=lambda stem=stem: shotsText(loadF(), stem),
                fixUpstream=lambda up, stem=stem: fixUpstreamShots(stem, up))
-    B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
-    cmdBuild(argparse.Namespace(folder=a.folder, out=None))
-    if remade:
-        # clip cũ của chương vừa đổi phải được Phòng Duyệt xem lại theo prompt mới (không đạt thì quay lại)
-        for c in json.load(open(os.path.join(out, "clips.json"), encoding="utf-8")):
-            if c.get("chapter") in remade or any(c["scene"].startswith(s) for s in remade):
-                G.forget(f"clip:{c['id']}")
-    # 4a. Phòng Mỹ thuật vẽ ảnh tham chiếu nhân vật chính, bối cảnh chính, đồ vật quan trọng (mỗi ảnh qua Phòng Duyệt).
-    # Làm sau khi bóc shot để biết ai/cảnh nào xuất hiện nhiều.
-    remadeRefs = set()
-    if useFlow and os.environ.get("REF_IMAGES", "on").strip().lower() != "off":
-        needGflow()
-        filmNow = loadF()
-        picks = art.pickRefs(filmNow)
-        kindName = {"char": "nhân vật", "beast": "con vật", "loc": "bối cảnh", "prop": "đồ vật"}
-        B.say("art", "Vẽ ảnh tham chiếu: " + ", ".join(f"{sum(k == x for _, k, _ in picks)} {kindName[x]}" for x in kindName))
-        def doRef(it, genOnly=False):
-            n, (tag, k, uses) = it
-            B.set("art", done=n - 1, total=len(picks))
-            dst, asset = art.refPath(out, tag), filmNow["assets"][tag]
-            prompt = art.refPrompt(asset, k, filmNow["style"])
 
-            def makeRef(fb, tag=tag, dst=dst, prompt=prompt, k=k):
-                prev = review.prevPath(dst)
-                edit = bool(fb) and os.path.exists(prev)  # sửa trên ảnh cũ: giữ phần đã đúng, chỉ chỉnh chỗ bị nêu
-                guarded("art", f"ref:{tag}", f"Ảnh tham chiếu {tag}",
-                        lambda: flow.generateImage((("Edit the reference image: keep everything that is already right, change ONLY: " + "; ".join(fb)
-                                                     + ". Target description: " + prompt) if edit else
-                                                    prompt + (" Fix: " + "; ".join(fb) if fb else "")),
-                                                   dst, [prev] if edit else (), aspect="1:1" if k == "prop" else "16:9"))
-                remadeRefs.add(tag)
-            if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
-                if not G.passed(f"ref:{tag}") and not (os.path.exists(dst) or flow.adopt("", dst)):
-                    makeRef(None)
-                return
-            G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
-                   exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
-                   image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
-                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
-        makeAllThenReview(list(enumerate(picks, 1)), doRef, lambda it: os.path.exists(art.refPath(out, it[1][0])), "art", "ảnh tham chiếu")
-        B.set("art", done=len(picks), total=len(picks))
-    B.set("art", status="xong")
-    # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
-    if useFlow and os.environ.get("FRAME_IMAGES", "on").strip().lower() != "off":
-        needGflow()
-        fclips = flow.clipsFor(out, videoMode())
-        if os.environ.get("FRAME_IMAGES", "on").strip().lower() != "all":
-            # chỉ vẽ khung cho shot có nhân vật/con vật (cần giữ đúng mặt); shot cảnh vật quay thẳng từ ảnh tham chiếu bối cảnh
-            fa = loadF()["assets"]
-            living = {t for t, x in fa.items() if art.kind(x) in ("char", "beast")}
-            n0 = len(fclips)
-            fclips = [c for c in fclips if living & set(c.get("tags") or [])]
-            B.say("dop", f"{n0 - len(fclips)} clip không có nhân vật: quay thẳng từ ảnh tham chiếu bối cảnh, không cần ảnh khung")
-        B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
-        def doFrame(it, genOnly=False):
-            n, c = it
-            B.set("dop", done=n - 1, total=len(fclips))
-            fp, vp = art.framePath(out, c["id"]), os.path.join(out, "video", c["id"] + ".mp4")
-            if genOnly and os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
-                os.makedirs(os.path.join(out, "frames", "_cu"), exist_ok=True)
-                os.replace(fp, os.path.join(out, "frames", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.png"))
-                G.forget(f"frame:{c['id']}")
-
-            def makeFrame(fb, c=c, fp=fp, vp=vp):
-                prev = review.prevPath(fp)
-                edit = bool(fb) and os.path.exists(prev)
-                guarded("dop", f"frame:{c['id']}", f"Ảnh khung {c['id']}",
-                        lambda: flow.generateImage((("Edit the first image (the previous frame): keep composition and everything already right, "
-                                                     "change ONLY: " + "; ".join(fb) + ". Other images are character/location references. Shot: ")
-                                                    if edit else "") + (c.get("image") or c["prompt"]) + (" Fix: " + "; ".join(fb) if fb and not edit else ""),
-                                                   fp, ([prev] if edit else []) + flow.anchorRefs(out, c)[:3]))
-                if os.path.exists(vp):  # khung đổi thì clip cũ không còn khớp: cất đi để quay lại
-                    os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
-                    os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
+    def buildNow():
+        B.say("dop", "Xuất prompt Flow, CSV Canva, danh sách thoại")
+        cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+        if remade:
+            # clip cũ của chương vừa đổi phải được Phòng Duyệt xem lại theo prompt mới (không đạt thì quay lại)
+            for c in json.load(open(os.path.join(out, "clips.json"), encoding="utf-8")):
+                if c.get("chapter") in remade or any(c["scene"].startswith(s) for s in remade):
                     G.forget(f"clip:{c['id']}")
-            if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
-                if not G.passed(f"frame:{c['id']}") and not (os.path.exists(fp) or flow.adopt("", fp)):
-                    makeFrame(None)
-                return
-            G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
-                   exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
-                   image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
-                   redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp), keep=fp)
-        makeAllThenReview(list(enumerate(fclips, 1)), doFrame, lambda it: os.path.exists(art.framePath(out, it[1]["id"])), "dop", "ảnh khung")
-    B.set("dop", status="xong", done=len(files), total=len(files))
+        remade.clear()
 
-    # 5. Quay phim AI (Google Flow)
-    step(5, T, "Phòng Quay phim AI: tạo clip bằng Google Flow")
-    mode = videoMode()
-    if mode in ("off", "", "tat"):
-        B.say("camera", "Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
-    else:
-        if engine == "flow":
+    def flowWork(chs=None):
+        """Vẽ ảnh tham chiếu, ảnh khung, quay clip. chs = các chương đã sẵn sàng (chế độ dây chuyền); None = cả phim."""
+        inCh = lambda c: chs is None or (c.get("chapter") or chapterOf(c.get("scene"))) in chs
+        # 4a. Phòng Mỹ thuật vẽ ảnh tham chiếu nhân vật chính, bối cảnh chính, đồ vật quan trọng (mỗi ảnh qua Phòng Duyệt).
+        # Làm sau khi bóc shot để biết ai/cảnh nào xuất hiện nhiều.
+        remadeRefs = set()
+        if useFlow and os.environ.get("REF_IMAGES", "on").strip().lower() != "off":
             needGflow()
-        clips = flow.clipsFor(out, mode)
-        B.say("camera", f"{len(clips)} clip ({'cả phim' if mode == 'all' else 'chương đầu'}) bằng {engine}")
-        todo = [c for c in clips if not os.path.exists(os.path.join(out, "video", c["id"] + ".mp4"))]
-        probe = None
-        if engine == "flow" and len(todo) > 3 and not G.passed("approved:clipcost"):
-            probe = (todo[0]["id"], flow.credits(), len(todo))  # quay thử 1 clip để đo đúng credit mỗi clip trước khi quay hàng loạt
-        def doClip(it):
-            n, c = it
-            B.set("camera", done=n - 1, total=len(clips))
-            dst = os.path.join(out, "video", c["id"] + ".mp4")
+            filmNow = loadF()
+            picks = art.pickRefs(filmNow)
+        if chs is not None:  # chỉ vẽ ảnh tham chiếu cho nhân vật/bối cảnh/đồ vật mà các chương đã sẵn sàng dùng tới
+            want = set().union(*[set(c.get("tags") or []) for c in flow.clipsFor(out, videoMode()) if inCh(c)])
+            picks = [p for p in picks if p[0] in want]
+            kindName = {"char": "nhân vật", "beast": "con vật", "loc": "bối cảnh", "prop": "đồ vật"}
+            B.say("art", "Vẽ ảnh tham chiếu: " + ", ".join(f"{sum(k == x for _, k, _ in picks)} {kindName[x]}" for x in kindName))
+            def doRef(it, genOnly=False):
+                n, (tag, k, uses) = it
+                B.set("art", done=n - 1, total=len(picks))
+                dst, asset = art.refPath(out, tag), filmNow["assets"][tag]
+                prompt = art.refPrompt(asset, k, filmNow["style"])
 
-            def make(fb, c=c):
-                usd = guarded("camera", f"clip:{c['id']}", f"Clip {c['id']}",
-                              lambda: flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else ""))))
-                if usd:
-                    B.cost(usd, "camera")
-            G.step("camera", "clip", f"clip:{c['id']}", f"Clip {c['id']} ({c['seconds']:g}s)", make=make,
-                   exists=lambda dst=dst: os.path.exists(dst),
-                   rules=lambda dst=dst, c=c: flow.checkClip(dst, c),
-                   video=lambda dst=dst, c=c: (dst, c["prompt"]),
-                   redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
-            if probe and c["id"] == probe[0]:
-                after = flow.credits()
-                if probe[1] is not None and after is not None:
-                    per = max(0, probe[1] - after)
-                    need = per * (probe[2] - 1)
-                    msg = [f"Clip thử {c['id']} tốn {per:g} credit (kể cả lần quay lại nếu có).",
-                           f"Còn {probe[2] - 1} clip: dự kiến khoảng {need:,.0f} credit; tài khoản đang còn {after:,.0f} credit."]
-                else:
-                    msg = [f"Đã quay thử clip {c['id']} nhưng không đọc được số credit để ước tính.", f"Còn {probe[2] - 1} clip cần quay."]
-                G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
-                        action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
-                               "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
-        items = list(enumerate(clips, 1))
-        if probe:  # clip thử chạy một mình trước để đo đúng credit
-            first = [x for x in items if x[1]["id"] == probe[0]]
-            items = [x for x in items if x[1]["id"] != probe[0]]
-            for x in first:
-                doClip(x)
-        G.parallel(items, doClip, flowWorkers())
-        B.set("camera", done=len(clips), total=len(clips))
-    B.set("camera", status="xong")
+                def makeRef(fb, tag=tag, dst=dst, prompt=prompt, k=k):
+                    prev = review.prevPath(dst)
+                    edit = bool(fb) and os.path.exists(prev)  # sửa trên ảnh cũ: giữ phần đã đúng, chỉ chỉnh chỗ bị nêu
+                    guarded("art", f"ref:{tag}", f"Ảnh tham chiếu {tag}",
+                            lambda: flow.generateImage((("Edit the reference image: keep everything that is already right, change ONLY: " + "; ".join(fb)
+                                                         + ". Target description: " + prompt) if edit else
+                                                        prompt + (" Fix: " + "; ".join(fb) if fb else "")),
+                                                       dst, [prev] if edit else (), aspect="1:1" if k == "prop" else "16:9"))
+                    remadeRefs.add(tag)
+                if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
+                    if not G.passed(f"ref:{tag}") and not (os.path.exists(dst) or flow.adopt("", dst)):
+                        makeRef(None)
+                    return
+                G.step("art", "refImage", f"ref:{tag}", f"Ảnh tham chiếu {kindName[k]} {tag}", make=makeRef,
+                       exists=lambda dst=dst: os.path.exists(dst) or flow.adopt("", dst), rules=lambda dst=dst: art.checkImage(dst),
+                       image=lambda dst=dst, asset=asset: ([dst], f"{asset.get('name') or ''}: {asset.get('anchor')}"),
+                       redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
+            makeAllThenReview(list(enumerate(picks, 1)), doRef, lambda it: os.path.exists(art.refPath(out, it[1][0])), "art", "ảnh tham chiếu")
+            B.set("art", done=len(picks), total=len(picks))
+        B.set("art", status="xong")
+        # 4b. Ảnh khung đầu từng clip (mỗi micro-shot một khung, đúng góc máy và cỡ cảnh), vẽ dựa trên ảnh tham chiếu
+        if useFlow and os.environ.get("FRAME_IMAGES", "on").strip().lower() != "off":
+            needGflow()
+            fclips = [c for c in flow.clipsFor(out, videoMode()) if inCh(c)]
+            if os.environ.get("FRAME_IMAGES", "on").strip().lower() != "all":
+                # chỉ vẽ khung cho shot có nhân vật/con vật (cần giữ đúng mặt); shot cảnh vật quay thẳng từ ảnh tham chiếu bối cảnh
+                fa = loadF()["assets"]
+                living = {t for t, x in fa.items() if art.kind(x) in ("char", "beast")}
+                n0 = len(fclips)
+                fclips = [c for c in fclips if living & set(c.get("tags") or [])]
+                B.say("dop", f"{n0 - len(fclips)} clip không có nhân vật: quay thẳng từ ảnh tham chiếu bối cảnh, không cần ảnh khung")
+            B.say("dop", f"Vẽ {len(fclips)} ảnh khung đầu clip")
+            def doFrame(it, genOnly=False):
+                n, c = it
+                B.set("dop", done=n - 1, total=len(fclips))
+                fp, vp = art.framePath(out, c["id"]), os.path.join(out, "video", c["id"] + ".mp4")
+                if genOnly and os.path.exists(fp) and remadeRefs & set(c.get("tags") or []):
+                    os.makedirs(os.path.join(out, "frames", "_cu"), exist_ok=True)
+                    os.replace(fp, os.path.join(out, "frames", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.png"))
+                    G.forget(f"frame:{c['id']}")
+
+                def makeFrame(fb, c=c, fp=fp, vp=vp):
+                    prev = review.prevPath(fp)
+                    edit = bool(fb) and os.path.exists(prev)
+                    guarded("dop", f"frame:{c['id']}", f"Ảnh khung {c['id']}",
+                            lambda: flow.generateImage((("Edit the first image (the previous frame): keep composition and everything already right, "
+                                                         "change ONLY: " + "; ".join(fb) + ". Other images are character/location references. Shot: ")
+                                                        if edit else "") + (c.get("image") or c["prompt"]) + (" Fix: " + "; ".join(fb) if fb and not edit else ""),
+                                                       fp, ([prev] if edit else []) + flow.anchorRefs(out, c)[:3]))
+                    if os.path.exists(vp):  # khung đổi thì clip cũ không còn khớp: cất đi để quay lại
+                        os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
+                        os.replace(vp, os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
+                        G.forget(f"clip:{c['id']}")
+                if genOnly:  # lượt 1: chỉ vẽ ảnh còn thiếu, chưa chấm
+                    if not G.passed(f"frame:{c['id']}") and not (os.path.exists(fp) or flow.adopt("", fp)):
+                        makeFrame(None)
+                    return
+                G.step("dop", "frame", f"frame:{c['id']}", f"Ảnh khung {c['id']}", make=makeFrame,
+                       exists=lambda fp=fp: os.path.exists(fp) or flow.adopt("", fp), rules=lambda fp=fp: art.checkImage(fp),
+                       image=lambda fp=fp, c=c: ([fp] + flow.anchorRefs(out, c)[:3], c.get("image") or c["prompt"]),
+                       redo=lambda fp=fp: os.path.exists(fp) and os.remove(fp), keep=fp)
+            makeAllThenReview(list(enumerate(fclips, 1)), doFrame, lambda it: os.path.exists(art.framePath(out, it[1]["id"])), "dop", "ảnh khung")
+        B.set("dop", status="xong", done=len(files), total=len(files))
+
+        # 5. Quay phim AI (Google Flow)
+        step(5, T, "Phòng Quay phim AI: tạo clip bằng Google Flow")
+        mode = videoMode()
+        if mode in ("off", "", "tat"):
+            B.say("camera", "Bỏ qua (tắt tạo video trong 🧰 Công cụ).")
+        else:
+            if engine == "flow":
+                needGflow()
+            clips = [c for c in flow.clipsFor(out, mode) if inCh(c)]
+            B.say("camera", f"{len(clips)} clip ({'cả phim' if mode == 'all' else 'chương đầu'}) bằng {engine}")
+            todo = [c for c in clips if not os.path.exists(os.path.join(out, "video", c["id"] + ".mp4"))]
+            probe = None
+            if engine == "flow" and len(todo) > 3 and not G.passed("approved:clipcost"):
+                probe = (todo[0]["id"], flow.credits(), len(todo))  # quay thử 1 clip để đo đúng credit mỗi clip trước khi quay hàng loạt
+            def doClip(it):
+                n, c = it
+                B.set("camera", done=n - 1, total=len(clips))
+                dst = os.path.join(out, "video", c["id"] + ".mp4")
+
+                def make(fb, c=c):
+                    usd = guarded("camera", f"clip:{c['id']}", f"Clip {c['id']}",
+                                  lambda: flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else ""))))
+                    if usd:
+                        B.cost(usd, "camera")
+                G.step("camera", "clip", f"clip:{c['id']}", f"Clip {c['id']} ({c['seconds']:g}s)", make=make,
+                       exists=lambda dst=dst: os.path.exists(dst),
+                       rules=lambda dst=dst, c=c: flow.checkClip(dst, c),
+                       video=lambda dst=dst, c=c: (dst, c["prompt"]),
+                       redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
+                if probe and c["id"] == probe[0]:
+                    after = flow.credits()
+                    if probe[1] is not None and after is not None:
+                        per = max(0, probe[1] - after)
+                        need = per * (probe[2] - 1)
+                        msg = [f"Clip thử {c['id']} tốn {per:g} credit (kể cả lần quay lại nếu có).",
+                               f"Còn {probe[2] - 1} clip: dự kiến khoảng {need:,.0f} credit; tài khoản đang còn {after:,.0f} credit."]
+                    else:
+                        msg = [f"Đã quay thử clip {c['id']} nhưng không đọc được số credit để ước tính.", f"Còn {probe[2] - 1} clip cần quay."]
+                    G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
+                            action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
+                                   "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
+            items = list(enumerate(clips, 1))
+            if probe:  # clip thử chạy một mình trước để đo đúng credit
+                first = [x for x in items if x[1]["id"] == probe[0]]
+                items = [x for x in items if x[1]["id"] != probe[0]]
+                for x in first:
+                    doClip(x)
+            G.parallel(items, doClip, flowWorkers())
+            B.set("camera", done=len(clips), total=len(clips))
+        B.set("camera", status="xong")
+
+    pipe = os.environ.get("PIPELINE", "on").strip().lower() != "off"
+    if not pipe:
+        for n, f in enumerate(outlines, 1):
+            scriptStep(n, f)
+        B.set("writer", status="xong", done=len(outlines), total=len(outlines))
+        artGate()
+        step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
+        for n, f in enumerate(files, 1):
+            shotsStep(n, f, len(files))
+        buildNow()
+        flowWork()
+    else:
+        # Dây chuyền: phòng chữ (Biên kịch → Mỹ thuật → Đạo diễn hình ảnh) chạy nền từng chương; chương nào bóc shot xong
+        # là phòng hình (ảnh tham chiếu → ảnh khung → quay clip) làm ngay, không chờ cả phim. Flow không phải ngồi chờ.
+        order = [chapterOf(f) or f for f in outlines]
+        ready = {ch: threading.Event() for ch in order}
+        st = dict(err=None, stop=False)
+        okChs = set()
+
+        def textLine():
+            try:
+                for n, f in enumerate(outlines, 1):
+                    if st["stop"]:
+                        return
+                    scriptStep(n, f)
+                    sf = f[6:]
+                    if not os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(sf)[0]}_assets.json")) and not st["stop"]:
+                        B.set("art", status="đang làm", task=f"Asset Bible {order[n - 1]}")
+                        cmdAi(ns(stage="assets", file=os.path.join(kb, sf)))
+                    if st["stop"]:
+                        return
+                    shotsStep(n, sf, len(outlines))
+                    fillAnchors(a, base, kb)  # asset shot mới dùng mà chưa có mô tả cố định: viết bù trước khi vẽ ảnh tham chiếu
+                    B.say("director", f"{order[n - 1]} đã bóc shot xong: chuyển sang vẽ và quay")
+                    okChs.add(order[n - 1])
+                    ready[order[n - 1]].set()
+                B.set("writer", status="xong", done=len(outlines), total=len(outlines))
+                artGate()
+            except BaseException as e:
+                st["err"] = e
+            finally:
+                for ev in ready.values():
+                    ev.set()
+
+        step(4, T, "Dây chuyền: phòng chữ làm chương sau trong lúc phòng hình vẽ, quay chương trước")
+        th = threading.Thread(target=textLine, daemon=True, name="phongChu")
+        th.start()
+        try:
+            for ch in order:
+                while not ready[ch].wait(10):
+                    pass
+                if ch not in okChs:  # phòng chữ dừng (bị chặn) trước chương này
+                    break
+                buildNow()
+                flowWork({ch})
+        except BaseException:
+            st["stop"] = True
+            th.join(900)
+            raise
+        th.join()
+        if st["err"] is not None:
+            raise st["err"]
+        buildNow()
+        flowWork()  # vét lại cả phim: ảnh/clip còn thiếu sau khi Mỹ thuật duyệt Asset Bible toàn phim
+        B.set("dop", status="xong", done=len(files), total=len(files))
+
 
     # 6. Âm thanh: học đối thủ → kế hoạch nhạc → nhạc nền → giọng đọc
     step(6, T, "Phòng Âm thanh: nhạc nền và giọng đọc")
