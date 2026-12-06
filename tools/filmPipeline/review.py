@@ -130,6 +130,15 @@ class Gate:
         return item in self.approved() or bool(self.status.get(item, {}).get("pass"))
 
     @property
+    def genOnly(self):
+        """Lượt 1 “làm hết rồi mới duyệt”: step() chỉ làm sản phẩm còn thiếu, chưa chấm (riêng từng luồng)."""
+        return getattr(self._tl, "gen", False)
+
+    @genOnly.setter
+    def genOnly(self, v):
+        self._tl.gen = v
+
+    @property
     def prevIssues(self):
         return getattr(self._tl, "prev", [])
 
@@ -167,7 +176,7 @@ class Gate:
             os.remove(p)
 
     # ---- chấm ----
-    def judge(self, kind, item, title, rules=None, material=None, video=None, dept=None, image=None):
+    def judge(self, kind, item, title, rules=None, material=None, video=None, dept=None, image=None, scene=None):
         """Chấm một sản phẩm. rules: hàm trả danh sách lỗi quy tắc; material: hàm trả văn bản cho AI đọc;
         video: (đường dẫn mp4, mô tả) để Gemini xem clip. Trả dict(pass, score, issues, good).
         AI chấm lỗi thì thử lại 3 lần; vẫn lỗi thì DỪNG hỏi bạn, không cho bước đi tiếp khi chưa được chấm."""
@@ -176,12 +185,12 @@ class Gate:
         res = dict(score=None, good=[])
         old = self.status.get(item) or {}
         self.prevIssues = [] if old.get("pass") else list(old.get("issues") or [])
-        if not issues and env("REVIEW_AI", "on") != "off" and (video or material or image):
+        if not issues and env("REVIEW_AI", "on") != "off" and (video or material or image or scene):
             err = None
             for i in range(3):
                 try:
-                    res = (self.aiVideo(kind, *video) if video else self.aiImage(kind, *image) if image
-                           else self.aiText(kind, title, material()))
+                    res = (self.aiScene(kind, scene) if scene else self.aiVideo(kind, *video) if video
+                           else self.aiImage(kind, *image) if image else self.aiText(kind, title, material()))
                     err = None
                     break
                 except llm.GeminiQuota as e:
@@ -288,11 +297,34 @@ class Gate:
         parts.append(("text", self.head(kind) + f"## CLIP PHẢI THỂ HIỆN\n{desc[:6000]}"))
         return self.score(kind, llm.claudeVision(SYSTEM, parts))
 
-    def keyframes(self, path, n):
+    def aiScene(self, kind, clips):
+        """Chấm CẢ MỘT CẢNH một lần: clips = [(mp4, mô tả, mã clip)]. Claude xem 3 khung mỗi clip theo thứ tự, chấm cả cảnh
+        (từng clip + liền mạch giữa các clip). Mỗi lỗi ghi mã clip ở đầu, "bad" = các clip phải quay lại."""
+        parts = [("text", f"Đây là {len(clips)} clip của CÙNG MỘT CẢNH, theo thứ tự phát. Mỗi clip có 3 khung hình (đầu, giữa, cuối), không có tiếng. "
+                          "Chấm cả cảnh: từng clip đúng mô tả, nhân vật/trang phục/bối cảnh nhất quán giữa các clip, nối với nhau liền mạch. "
+                          "Chuyển động/âm thanh không thấy được thì đừng trừ điểm.")]
+        tmp = []
+        try:
+            for k, (path, desc, cid) in enumerate(clips):
+                fr = self.keyframes(path, 3, tag=f"_{k}")
+                tmp.append(os.path.dirname(fr[0]))
+                parts.append(("text", f"### CLIP {cid} ({k + 1}/{len(clips)}) phải thể hiện: {desc[:1500]}"))
+                parts += [("image", f) for f in fr]
+            parts.append(("text", self.head(kind) + 'Thêm trường "bad": [mã clip phải quay lại]. Mỗi mục trong "issues" PHẢI bắt đầu bằng '
+                                                      '"[mã clip]" của clip bị lỗi. Clip đạt thì đừng đưa vào "bad".'))
+            data = self.score(kind, llm.claudeVision(SYSTEM, parts, 3000))
+        finally:
+            for d in tmp:
+                shutil.rmtree(d, ignore_errors=True)
+        ids = {c[2] for c in clips}
+        data["bad"] = [x for x in (data.get("bad") or []) if x in ids] or sorted({i for i in ids for x in data.get("issues") or [] if i in x})
+        return data
+
+    def keyframes(self, path, n, tag=""):
         ff = shutil.which("ffmpeg")
         if not ff:
             raise RuntimeError("Máy chưa có ffmpeg để cắt khung hình clip cho Claude chấm.")
-        out = os.path.join(tempfile.gettempdir(), f"rocesfilm_frames_{threading.get_ident()}")
+        out = os.path.join(tempfile.gettempdir(), f"rocesfilm_frames_{threading.get_ident()}{tag}")
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
         dur = 8.0
@@ -438,6 +470,12 @@ class Gate:
         keep: đường dẫn tệp ảnh/clip. Có thì bản cũ được lưu ở prevPath() để sửa tiếp trên đó, luôn giữ bản điểm cao nhất;
         hết lượt sửa mà bản tốt nhất không có lỗi nặng thì NHẬN bản đó, ghi vào review/needs_look.json để bạn xem sau, xưởng chạy tiếp."""
         if self.passed(item) and (exists is None or exists()):
+            return True
+        if self.genOnly:  # lượt 1: chỉ làm, chưa chấm
+            if not (exists and exists()):
+                self.B.set(dept, status="đang làm", task=title)
+                self.B.say(dept, title + " (lượt 1: làm trước, duyệt sau)")
+                self.safeMake(dept, item, title, make, None)
             return True
         self.B.set(dept, status="đang làm", task=title)
         feedback = None

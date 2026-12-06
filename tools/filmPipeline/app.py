@@ -101,7 +101,9 @@ toolSchema = [
         {"key": "VIDEO_VARIANTS", "label": "Mỗi lần quay clip làm mấy bản để chọn bản tốt nhất rồi mới chấm (1–4; tốn credit gấp tương ứng)", "ph": "2"},
         {"key": "AUTO_RESTART", "label": "Có bản sửa mới thì app tự khởi động lại; mở app lên thì tự chạy tiếp phim đang dở (on/off)", "ph": "on"},
         {"key": "KEEP_AWAKE", "label": "Giữ máy không tự ngủ khi đang chạy việc (on/off)", "ph": "on"},
-        {"key": "PIPELINE", "label": "Dây chuyền: phòng chữ làm chương sau trong lúc phòng hình vẽ, quay chương trước (on/off)", "ph": "on"},
+        {"key": "PIPELINE", "label": "Dây chuyền: phòng chữ làm chương sau trong lúc phòng hình vẽ, quay chương trước (on/off; mặc định off = làm hết rồi duyệt 1 lượt)", "ph": "off"},
+        {"key": "CLIP_REVIEW", "label": "Phòng Duyệt chấm clip: scene = quay xong cả cảnh rồi chấm 1 lần (mặc định), clip = chấm từng clip", "ph": "scene"},
+        {"key": "TEXT_WORKERS", "label": "Số chương phòng chữ làm cùng lúc ở lượt 1 (kịch bản, Asset Bible, micro-shot)", "ph": "4"},
         {"key": "VOICE_WORKERS", "label": "Số câu ElevenLabs đọc cùng lúc (tùy gói, thường 3–5)", "ph": "3"}]},
     {"id": "music", "name": "Nhạc nền (ElevenLabs Music)", "link": "https://elevenlabs.io/music-api", "fields": [
         {"key": "MUSIC_MODEL", "label": "Model nhạc", "ph": "music_v1"},

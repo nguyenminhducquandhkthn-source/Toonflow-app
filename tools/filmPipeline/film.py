@@ -602,6 +602,7 @@ def runTeam(a, B):
             for c in json.load(open(os.path.join(out, "clips.json"), encoding="utf-8")):
                 if c.get("chapter") in remade or any(c["scene"].startswith(s) for s in remade):
                     G.forget(f"clip:{c['id']}")
+                    G.forget(f"scene:{c['scene']}")
         remade.clear()
 
     def flowWork(chs=None):
@@ -719,36 +720,124 @@ def runTeam(a, B):
                        video=lambda dst=dst, c=c: (dst, c["prompt"]),
                        redo=lambda dst=dst: os.path.exists(dst) and os.remove(dst), keep=dst)
                 if probe and c["id"] == probe[0]:
-                    after = flow.credits()
-                    if probe[1] is not None and after is not None:
-                        per = max(0, probe[1] - after)
-                        need = per * (probe[2] - 1)
-                        msg = [f"Clip thử {c['id']} tốn {per:g} credit (kể cả lần quay lại nếu có).",
-                               f"Còn {probe[2] - 1} clip: dự kiến khoảng {need:,.0f} credit; tài khoản đang còn {after:,.0f} credit."]
-                    else:
-                        msg = [f"Đã quay thử clip {c['id']} nhưng không đọc được số credit để ước tính.", f"Còn {probe[2] - 1} clip cần quay."]
-                    G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
-                            action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
-                                   "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
+                    probeCheck(c)
+            def probeCheck(c):
+                after = flow.credits()
+                if probe[1] is not None and after is not None:
+                    per = max(0, probe[1] - after)
+                    need = per * (probe[2] - 1)
+                    msg = [f"Clip thử {c['id']} tốn {per:g} credit (kể cả lần quay lại nếu có).",
+                           f"Còn {probe[2] - 1} clip: dự kiến khoảng {need:,.0f} credit; tài khoản đang còn {after:,.0f} credit."]
+                else:
+                    msg = [f"Đã quay thử clip {c['id']} nhưng không đọc được số credit để ước tính.", f"Còn {probe[2] - 1} clip cần quay."]
+                G.block("camera", "approved:clipcost", "Duyệt chi phí quay clip", msg, kind="pause",
+                        action="Xem clip thử trong output/video/. Đồng ý chi phí thì bấm “Cho qua” rồi ▶ Chạy hết để quay hết; "
+                               "muốn rẻ hơn thì đổi Model/độ phân giải trong ⚙ Cài đặt › Google Flow trước.")
+
+            def genClip(c, fb=None):
+                """Quay 1 clip nếu chưa có (chưa chấm)."""
+                if os.path.exists(os.path.join(out, "video", c["id"] + ".mp4")):
+                    return
+                usd = guarded("camera", f"clip:{c['id']}", f"Clip {c['id']}",
+                              lambda: flow.makeClip(out, dict(c, prompt=c["prompt"] + ("\nAvoid: " + "; ".join(fb) if fb else ""))))
+                if usd:
+                    B.cost(usd, "camera")
+
+            def doScene(it, total):
+                """Quay hết các clip của 1 cảnh, rồi Phòng Duyệt chấm cả cảnh 1 lần (từng clip + liền mạch giữa các clip).
+                Clip bị nêu lỗi thì quay lại đúng clip đó (tối đa số lần sửa của clip); hết lượt thì nhận, ghi vào danh sách xem lại."""
+                n, (sid, cl) = it
+                vp = lambda c: os.path.join(out, "video", c["id"] + ".mp4")
+                item, title = f"scene:{sid}", f"Cảnh {sid} ({len(cl)} clip)"
+                B.set("camera", done=n - 1, total=total)
+                if G.passed(item) and all(os.path.exists(vp(c)) for c in cl):
+                    return
+                B.set("camera", status="đang làm", task=title)
+                for c in cl:
+                    genClip(c)
+                maxRedo = review.maxRedoFor("clip")
+                for attempt in range(maxRedo + 1):
+                    issues, bad, scores = [], set(), []
+                    for k in range(0, len(cl), 12):  # cảnh dài: chấm từng 12 clip
+                        part = cl[k:k + 12]
+                        res = G.judge("clip", item, title, dept="camera",
+                                      rules=lambda part=part: [f"[{c['id']}] {x}" for c in part for x in flow.checkClip(vp(c), c)],
+                                      scene=[(vp(c), c["prompt"], c["id"]) for c in part])
+                        issues += res.get("issues") or []
+                        bad |= set(res.get("bad") or []) | {c["id"] for c in part for x in res.get("issues") or [] if c["id"] in x}
+                        if res.get("score") is not None:
+                            scores.append(float(res["score"]))
+                    score = min(scores) if scores else None
+                    if not issues:
+                        G.record(item, {"pass": True, "score": score, "issues": [], "good": []})
+                        return
+                    if not bad or attempt == maxRedo:
+                        G.record(item, {"pass": True, "accepted": True, "score": score, "issues": issues, "good": []})
+                        G.needsLook(item, title, score, issues)
+                        B.say("review", f"NHẬN cảnh {sid} sau {attempt} lần quay lại, ghi vào danh sách để bạn xem lại.")
+                        return
+                    B.data["camera"]["redo"] += 1
+                    B.say("director", f"Cảnh {sid}: quay lại {len(bad)} clip theo góp ý Phòng Duyệt")
+                    for c in cl:
+                        if c["id"] in bad:
+                            os.makedirs(os.path.join(out, "video", "_cu"), exist_ok=True)
+                            if os.path.exists(vp(c)):
+                                os.replace(vp(c), os.path.join(out, "video", "_cu", f"{c['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"))
+                            genClip(c, [x for x in issues if c["id"] in x])
+
             items = list(enumerate(clips, 1))
+            byClip = os.environ.get("CLIP_REVIEW", "scene").strip().lower() == "clip"  # clip = chấm từng clip như cũ
             if probe:  # clip thử chạy một mình trước để đo đúng credit
                 first = [x for x in items if x[1]["id"] == probe[0]]
                 items = [x for x in items if x[1]["id"] != probe[0]]
                 for x in first:
-                    doClip(x)
-            G.parallel(items, doClip, flowWorkers())
+                    if byClip:
+                        doClip(x)
+                    else:
+                        genClip(x[1])
+                        probeCheck(x[1])
+                if not byClip:
+                    items = first + items
+            if byClip:
+                G.parallel(items, doClip, flowWorkers())
+            else:
+                byScene = {}
+                for _, c in items:
+                    byScene.setdefault(c["scene"], []).append(c)
+                B.say("camera", f"Quay theo cảnh: {len(byScene)} cảnh, quay xong cả cảnh rồi Phòng Duyệt chấm cảnh đó 1 lần")
+                G.parallel(list(enumerate(byScene.items(), 1)), lambda it: doScene(it, len(byScene)), flowWorkers())
             B.set("camera", done=len(clips), total=len(clips))
         B.set("camera", status="xong")
 
-    pipe = os.environ.get("PIPELINE", "on").strip().lower() != "off"
+    pipe = os.environ.get("PIPELINE", "off").strip().lower() == "on"
+    textW = max(1, int(os.environ.get("TEXT_WORKERS", "4") or 4))
+    reviewW = max(1, int(os.environ.get("REVIEW_WORKERS", "4") or 4))
+
+    def makeAllThenReviewText(items, fn, what, dept):
+        """Phòng chữ: lượt 1 làm HẾT các phần còn thiếu (nhiều chương cùng lúc), lượt 2 Phòng Duyệt chấm cả loạt, phần chưa đạt mới sửa."""
+        def gen(x):
+            G.genOnly = True
+            try:
+                fn(x)
+            finally:
+                G.genOnly = False
+        B.say(dept, f"Lượt 1: làm hết {what}, chưa duyệt")
+        G.parallel(items, gen, textW)
+        B.say("review", f"Lượt 2: chấm một lượt {len(items)} {what}")
+        G.parallel(items, fn, reviewW)
+
     if not pipe:
-        for n, f in enumerate(outlines, 1):
-            scriptStep(n, f)
+        makeAllThenReviewText(list(enumerate(outlines, 1)), lambda x: scriptStep(*x), "kịch bản chương", "writer")
         B.set("writer", status="xong", done=len(outlines), total=len(outlines))
+        files = listFiles()
+        need = [f for f in files if not os.path.exists(os.path.join(base, "aiOutput", f"{os.path.splitext(f)[0]}_assets.json"))]
+        if need:  # Asset Bible từng chương làm cùng lúc, rồi viết bù mô tả còn thiếu, rồi Phòng Duyệt chấm cả bộ 1 lần
+            B.set("art", status="đang làm", task=f"Asset Bible {len(need)} chương")
+            G.parallel(need, lambda f: cmdAi(ns(stage="assets", file=os.path.join(kb, f))), textW)
+            fillAnchors(a, base, kb)
         artGate()
         step(4, T, "Phòng Đạo diễn hình ảnh: micro-shot và prompt")
-        for n, f in enumerate(files, 1):
-            shotsStep(n, f, len(files))
+        makeAllThenReviewText(list(enumerate(files, 1)), lambda x: shotsStep(x[0], x[1], len(files)), "chương micro-shot", "dop")
         buildNow()
         flowWork()
     else:
@@ -807,72 +896,83 @@ def runTeam(a, B):
         B.set("dop", status="xong", done=len(files), total=len(files))
 
 
-    # 6. Âm thanh: học đối thủ → kế hoạch nhạc → nhạc nền → giọng đọc
-    step(6, T, "Phòng Âm thanh: nhạc nền và giọng đọc")
-    eleven = sound.elevenStatus()
-    noEleven = bool(eleven) and G.passed("setup:elevenlabs")  # bạn đã “Cho qua”: làm tiếp không có nhạc và giọng
-    if eleven and not noEleven:
-        G.block("sound", "setup:elevenlabs", "Khóa ElevenLabs", [eleven], kind="setup",
-                action=eleven + " Rồi bấm ▶ Chạy hết. Nếu muốn dựng trước không có nhạc và giọng, bấm “Cho qua”.")
-    G.step("sound", "editStyle", "editStyle", "Học cách đối thủ chọn nhạc và edit",
-           make=lambda fb: sound.learnStyle(base, a.api, fb), exists=lambda: os.path.exists(sound.stylePath(base)),
-           rules=lambda: sound.checkStyle(base), material=lambda: readText(sound.stylePath(base)))
-    G.step("sound", "music", "musicPlan", "Kế hoạch nhạc nền theo từng chương",
-           make=lambda fb: sound.planMusic(base, xlsx, a.api, fb), exists=lambda: os.path.exists(sound.planPath(base)),
-           rules=lambda: [] if sound.cues(base) else ["Kế hoạch nhạc trống."],
-           material=lambda: "### CHƯƠNG\n" + "\n".join(f"- {c['id']}: {c.get('mood')} · {c.get('summary')}" for c in loadF()["chapters"])
-                            + "\n\n### KẾ HOẠCH NHẠC\n" + readText(sound.planPath(base)))
-    if noEleven:
-        B.say("sound", "Bỏ qua nhạc nền và giọng đọc (chưa có khóa ElevenLabs dùng được, bạn chọn Cho qua).")
-    else:
-      G.step("sound", "music", "musicFiles", "Tạo nhạc nền (ElevenLabs Music)",
-           make=lambda fb: sound.makeMusic(base),
-           exists=lambda: bool(sound.cues(base)) and not sound.checkMusic(base),
-           rules=lambda: sound.checkMusic(base), redo=lambda: [os.remove(os.path.join(out, "music", f"{q['id']}.mp3"))
-                                                              for q in sound.cues(base) if os.path.exists(os.path.join(out, "music", f"{q['id']}.mp3"))
-                                                              and os.path.getsize(os.path.join(out, "music", f"{q['id']}.mp3")) < 20000])
-    if getattr(a, "voice", True) is False or noEleven:
-        B.say("sound", "Bỏ qua giọng đọc." if noEleven else "Bỏ qua giọng đọc (đã tắt).")
-    else:
-        sound.loadCast(base)
-        cmdBuild(argparse.Namespace(folder=a.folder, out=None))  # voice_lines.csv theo giọng mới nhất
-        rows = list(csv.DictReader(open(os.path.join(out, "voice_lines.csv"), encoding="utf-8-sig")))
-        need = sorted({r["speaker"] for r in rows if not r["voice_id"]})
-        if need:
-            try:
-                cast = sound.autoCast(base, loadF(), need)
-                if cast:
-                    B.say("sound", f"Tự chọn giọng cho {len(cast)} người nói (xem output/voice_cast.md, đổi được trong ⚙ Cài đặt).")
-                    cmdBuild(argparse.Namespace(folder=a.folder, out=None))
-            except Exception as e:
-                B.say("sound", f"Chưa tự chọn được giọng: {str(e)[:150]}")
-        noVoice = [x for x in sound.checkVoice(base) if x.startswith("Chưa có voice_id") or x.startswith("Chưa có danh sách")]
-        skipVoice = G.passed("setup:voice") and bool(noVoice)  # bạn đã bấm “Cho qua”: làm tiếp không có giọng
-        if skipVoice:
-            B.say("sound", "Bỏ qua giọng đọc (bạn chọn Cho qua khi chưa có voice_id).")
-        elif noVoice and not G.passed("voice"):
-            G.block("sound", "setup:voice", "Chọn giọng đọc ElevenLabs", noVoice, kind="setup",
-                    action="Vào ⚙ Cài đặt › ElevenLabs: nhập VOICE_NARRATOR (giọng dẫn chuyện) và VOICE_MAP (mỗi dòng TAG=voice_id cho nhân vật có thoại), "
-                           "rồi bấm ▶ Chạy hết. Nếu chưa muốn làm giọng, bấm “Cho qua”.")
-        if not skipVoice:
-            G.step("sound", "voice", "voice", "Đọc thoại và lời dẫn (ElevenLabs)", make=lambda fb: cmdVoice(a),
-                   rules=lambda: sound.checkVoice(base))
-    B.set("sound", status="xong")
+    def finishing():
+        """Âm thanh → Dựng → Phát hành."""
+        mode = videoMode()
+        # 6. Âm thanh: học đối thủ → kế hoạch nhạc → nhạc nền → giọng đọc
+        step(6, T, "Phòng Âm thanh: nhạc nền và giọng đọc")
+        eleven = sound.elevenStatus()
+        noEleven = bool(eleven) and G.passed("setup:elevenlabs")  # bạn đã “Cho qua”: làm tiếp không có nhạc và giọng
+        if eleven and not noEleven:
+            G.block("sound", "setup:elevenlabs", "Khóa ElevenLabs", [eleven], kind="setup",
+                    action=eleven + " Rồi bấm ▶ Chạy hết. Nếu muốn dựng trước không có nhạc và giọng, bấm “Cho qua”.")
+        G.step("sound", "editStyle", "editStyle", "Học cách đối thủ chọn nhạc và edit",
+               make=lambda fb: sound.learnStyle(base, a.api, fb), exists=lambda: os.path.exists(sound.stylePath(base)),
+               rules=lambda: sound.checkStyle(base), material=lambda: readText(sound.stylePath(base)))
+        G.step("sound", "music", "musicPlan", "Kế hoạch nhạc nền theo từng chương",
+               make=lambda fb: sound.planMusic(base, xlsx, a.api, fb), exists=lambda: os.path.exists(sound.planPath(base)),
+               rules=lambda: [] if sound.cues(base) else ["Kế hoạch nhạc trống."],
+               material=lambda: "### CHƯƠNG\n" + "\n".join(f"- {c['id']}: {c.get('mood')} · {c.get('summary')}" for c in loadF()["chapters"])
+                                + "\n\n### KẾ HOẠCH NHẠC\n" + readText(sound.planPath(base)))
+        if noEleven:
+            B.say("sound", "Bỏ qua nhạc nền và giọng đọc (chưa có khóa ElevenLabs dùng được, bạn chọn Cho qua).")
+        else:
+          G.step("sound", "music", "musicFiles", "Tạo nhạc nền (ElevenLabs Music)",
+               make=lambda fb: sound.makeMusic(base),
+               exists=lambda: bool(sound.cues(base)) and not sound.checkMusic(base),
+               rules=lambda: sound.checkMusic(base), redo=lambda: [os.remove(os.path.join(out, "music", f"{q['id']}.mp3"))
+                                                                  for q in sound.cues(base) if os.path.exists(os.path.join(out, "music", f"{q['id']}.mp3"))
+                                                                  and os.path.getsize(os.path.join(out, "music", f"{q['id']}.mp3")) < 20000])
+        if getattr(a, "voice", True) is False or noEleven:
+            B.say("sound", "Bỏ qua giọng đọc." if noEleven else "Bỏ qua giọng đọc (đã tắt).")
+        else:
+            sound.loadCast(base)
+            cmdBuild(argparse.Namespace(folder=a.folder, out=None))  # voice_lines.csv theo giọng mới nhất
+            rows = list(csv.DictReader(open(os.path.join(out, "voice_lines.csv"), encoding="utf-8-sig")))
+            need = sorted({r["speaker"] for r in rows if not r["voice_id"]})
+            if need:
+                try:
+                    cast = sound.autoCast(base, loadF(), need)
+                    if cast:
+                        B.say("sound", f"Tự chọn giọng cho {len(cast)} người nói (xem output/voice_cast.md, đổi được trong ⚙ Cài đặt).")
+                        cmdBuild(argparse.Namespace(folder=a.folder, out=None))
+                except Exception as e:
+                    B.say("sound", f"Chưa tự chọn được giọng: {str(e)[:150]}")
+            noVoice = [x for x in sound.checkVoice(base) if x.startswith("Chưa có voice_id") or x.startswith("Chưa có danh sách")]
+            skipVoice = G.passed("setup:voice") and bool(noVoice)  # bạn đã bấm “Cho qua”: làm tiếp không có giọng
+            if skipVoice:
+                B.say("sound", "Bỏ qua giọng đọc (bạn chọn Cho qua khi chưa có voice_id).")
+            elif noVoice and not G.passed("voice"):
+                G.block("sound", "setup:voice", "Chọn giọng đọc ElevenLabs", noVoice, kind="setup",
+                        action="Vào ⚙ Cài đặt › ElevenLabs: nhập VOICE_NARRATOR (giọng dẫn chuyện) và VOICE_MAP (mỗi dòng TAG=voice_id cho nhân vật có thoại), "
+                               "rồi bấm ▶ Chạy hết. Nếu chưa muốn làm giọng, bấm “Cho qua”.")
+            if not skipVoice:
+                G.step("sound", "voice", "voice", "Đọc thoại và lời dẫn (ElevenLabs)", make=lambda fb: cmdVoice(a),
+                       rules=lambda: sound.checkVoice(base))
+        B.set("sound", status="xong")
 
-    # 7. Dựng phim (CapCut)
-    step(7, T, "Phòng Dựng phim: gói dựng và bản nháp CapCut")
-    name = os.path.basename(os.path.abspath(base))
-    G.forget("edit")  # clip/giọng/nhạc có thể đã đổi: luôn dựng lại timeline
-    G.step("edit", "edit", "edit", "Dựng timeline, phụ đề, bản nháp CapCut", make=lambda fb: capcut.writePackage(base, name),
-           rules=lambda: capcut.checkEdit(base, mode, voice=getattr(a, "voice", True) is not False and not G.passed("setup:voice") and not noEleven), material=lambda: readText(os.path.join(out, "capcut", "edit_plan.md")))
-    B.set("edit", status="xong")
+        # 7. Dựng phim (CapCut)
+        step(7, T, "Phòng Dựng phim: gói dựng và bản nháp CapCut")
+        name = os.path.basename(os.path.abspath(base))
+        G.forget("edit")  # clip/giọng/nhạc có thể đã đổi: luôn dựng lại timeline
+        G.step("edit", "edit", "edit", "Dựng timeline, phụ đề, bản nháp CapCut", make=lambda fb: capcut.writePackage(base, name),
+               rules=lambda: capcut.checkEdit(base, mode, voice=getattr(a, "voice", True) is not False and not G.passed("setup:voice") and not noEleven), material=lambda: readText(os.path.join(out, "capcut", "edit_plan.md")))
+        B.set("edit", status="xong")
 
-    # 8. Phát hành
-    step(8, T, "Phòng Phát hành: tiêu đề, mô tả, tag, thumbnail")
-    G.step("publish", "publish", "publish", "Gói đăng YouTube", make=lambda fb: publish.makePackage(base, a.api, fb),
-           exists=lambda: os.path.exists(os.path.join(out, "publish", "publish.json")),
-           rules=lambda: publish.checkPackage(base), material=lambda: readText(os.path.join(out, "publish", "youtube.md")))
-    B.set("publish", status="xong")
+        # 8. Phát hành
+        step(8, T, "Phòng Phát hành: tiêu đề, mô tả, tag, thumbnail")
+        G.step("publish", "publish", "publish", "Gói đăng YouTube", make=lambda fb: publish.makePackage(base, a.api, fb),
+               exists=lambda: os.path.exists(os.path.join(out, "publish", "publish.json")),
+               rules=lambda: publish.checkPackage(base), material=lambda: readText(os.path.join(out, "publish", "youtube.md")))
+        B.set("publish", status="xong")
+
+    # Âm thanh, Dựng, Phát hành: lượt 1 làm đủ cả 3 phòng, lượt 2 Phòng Duyệt chấm từng phần (chưa đạt mới sửa)
+    G.genOnly = True
+    try:
+        finishing()
+    finally:
+        G.genOnly = False
+    finishing()
 
     total = sum(v["usd"] for v in B.data.values())
     B.say("director", f"XONG cả 8 phòng, mọi bước đã qua Phòng Duyệt. Chi phí API ước tính (cộng dồn): {total:.2f} USD.")
